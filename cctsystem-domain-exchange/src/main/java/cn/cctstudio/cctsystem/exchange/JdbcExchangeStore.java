@@ -392,12 +392,13 @@ final class JdbcExchangeStore {
 
     private void ensureCapGroup(Connection connection, String capGroup) throws SQLException {
         try (PreparedStatement insert = connection.prepareStatement("""
-            INSERT IGNORE INTO cct_exchange_cap_groups(cap_group, weekly_limit_points, timezone)
-            VALUES (?, ?, ?)
+            INSERT INTO cct_exchange_cap_groups(cap_group, weekly_limit_points, timezone)
+            VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE weekly_limit_points = ?
             """)) {
             insert.setString(1, capGroup);
             insert.setInt(2, weeklyLimit);
             insert.setString(3, timezone.getId());
+            insert.setInt(4, weeklyLimit);
             insert.executeUpdate();
         }
         try (PreparedStatement query = connection.prepareStatement("""

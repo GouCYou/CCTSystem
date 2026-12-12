@@ -41,6 +41,8 @@ final class JdbcMembershipStore {
         t.display_material, t.benefits_json, t.enabled, t.config_version
         """;
 
+    private List<MembershipTierConfig> policies=List.of();
+    void setPolicies(List<MembershipTierConfig> policies){ this.policies=List.copyOf(policies); }
     private final DatabaseAccess database;
     private final CctExecutors executors;
     private final String nodeId;
@@ -176,8 +178,8 @@ final class JdbcMembershipStore {
         });
     }
 
-    CompletionStage<Boolean> sociallyBound(UUID playerUuid) {
-        return async(() -> cn.cctstudio.cctsystem.storage.mysql.SocialBindingLookup.isBound(database, playerUuid));
+    CompletionStage<cn.cctstudio.cctsystem.storage.mysql.SocialBindingLookup.Status> sociallyBound(UUID playerUuid) {
+        return async(() -> cn.cctstudio.cctsystem.storage.mysql.SocialBindingLookup.status(database, playerUuid));
     }
 
     CompletionStage<MembershipSummary> grantSocialBindingVip(UUID playerUuid, Instant now) {
@@ -416,6 +418,16 @@ final class JdbcMembershipStore {
                     }
                     throw exception;
                 }
+            }
+        });
+    }
+
+    CompletionStage<Integer> tickets(PreparedMembershipOrder order,boolean refund) {
+        return async(()->{
+            try(Connection c=database.connection()){
+                return inTransaction(c,()->refund
+                    ? order.quote().finalPricePoints()-cn.cctstudio.cctsystem.storage.mysql.TemporaryPoints.restore(c,order.orderId())
+                    : cn.cctstudio.cctsystem.storage.mysql.TemporaryPoints.spend(c,order.playerUuid(),order.orderId(),order.quote().finalPricePoints()));
             }
         });
     }
@@ -707,7 +719,7 @@ final class JdbcMembershipStore {
             failInitial(connection, orderId, operationId, "MEMBERSHIP_DOWNGRADE_FORBIDDEN");
             return PreparedMembershipOrder.existing(findOrder(connection, orderId).orElseThrow());
         }
-        if (!promotionStillValid(connection, quote, now)) {
+        if (!promotionStillValid(connection, quote, now,request.playerUuid())) {
             failInitial(connection, orderId, operationId, "MEMBERSHIP_QUOTE_STALE");
             return PreparedMembershipOrder.existing(findOrder(connection, orderId).orElseThrow());
         }
@@ -1626,11 +1638,23 @@ final class JdbcMembershipStore {
         return (personalLimit==null || personal<personalLimit) && (playerLimit==null || players.size()<playerLimit);
     }
 
-    private boolean promotionStillValid(Connection connection, MembershipQuote quote, Instant now)
+    private boolean promotionStillValid(Connection connection, MembershipQuote quote, Instant now,UUID uid)
         throws SQLException {
-        if (quote.promotionId() == null) {
-            return quote.promotionOffBps() == 0;
+        var policy=policies.stream().filter(t->t.key().equals(quote.targetTier().key())).findFirst().orElse(null);
+        boolean bindingDiscount=quote.promotionId()==null && quote.promotionOffBps()>0;
+        if(policy!=null && (policy.bindingRequired() || bindingDiscount)){
+            boolean qq,discord;
+            try(var q=connection.prepareStatement("SELECT 1 FROM qqbotauth_bindings WHERE minecraft_uuid=? AND verification_status='VERIFIED' FOR SHARE");
+                var d=connection.prepareStatement("SELECT 1 FROM qqbotauth_discord_bindings WHERE minecraft_uuid=? FOR SHARE")){
+                q.setString(1,uid.toString());d.setString(1,uid.toString());
+                try(var r=q.executeQuery()){qq=r.next();}
+                try(var r=d.executeQuery()){discord=r.next();}
+            }
+            if(policy.bindingRequired() && !qq && !discord)return false;
+            if(bindingDiscount)return policy.bindingOffers().stream().anyMatch(offer->
+                offer.offBps()==quote.promotionOffBps() && offer.applies(qq,discord,now));
         }
+        if (quote.promotionId() == null) return !bindingDiscount;
         try (PreparedStatement query = connection.prepareStatement("""
             SELECT percent_off_bps
             FROM cct_promotions

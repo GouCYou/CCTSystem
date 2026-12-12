@@ -24,6 +24,8 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
     private final PaperMessages messages;
     private final PaperNetworkChat networkChat;
     private final PaperTitleService titles;
+    private final PaperChatMention chatMention;
+    private final PaperSurvivalShortcutListener survivalShortcut;
 
     PaperMenuController(
         PaperMembershipMenu memberships,
@@ -33,7 +35,9 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
         CctLogger logger,
         PaperMessages messages,
         PaperNetworkChat networkChat,
-        PaperTitleService titles
+        PaperTitleService titles,
+        PaperChatMention chatMention,
+        PaperSurvivalShortcutListener survivalShortcut
     ) {
         this.memberships = memberships;
         this.exchange = exchange;
@@ -43,6 +47,8 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
         this.messages = messages;
         this.networkChat = networkChat;
         this.titles = titles;
+        this.chatMention = chatMention;
+        this.survivalShortcut = survivalShortcut;
     }
 
     @Override
@@ -59,6 +65,7 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
             }
             return true;
         }
+        if (memberships.community != null && memberships.community.handle(player,arguments)) return true;
         if (arguments.length == 0) {
             memberships.openPersonal(player);
             return true;
@@ -96,6 +103,32 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
             }
             return true;
         }
+        if (arguments[0].equalsIgnoreCase("mention")) {
+            if (chatMention == null) {
+                player.sendMessage(net.kyori.adventure.text.Component.text(
+                    "当前服务器暂不支持艾特配色设置",
+                    net.kyori.adventure.text.format.NamedTextColor.RED
+                ));
+            } else {
+                chatMention.command(
+                    player,
+                    java.util.Arrays.copyOfRange(arguments, 1, arguments.length),
+                    () -> memberships.openPersonal(player)
+                );
+            }
+            return true;
+        }
+        if (arguments[0].equalsIgnoreCase("shiftf")) {
+            if (survivalShortcut == null) {
+                player.sendMessage(net.kyori.adventure.text.Component.text(
+                    "仅生存服支持 Shift+F 快捷菜单设置",
+                    net.kyori.adventure.text.format.NamedTextColor.RED
+                ));
+            } else {
+                survivalShortcut.toggle(player);
+            }
+            return true;
+        }
         if (arguments[0].equalsIgnoreCase("shout")) {
             if (arguments.length < 2) {
                 player.sendMessage(messages.chat("chat.shout-usage"));
@@ -117,23 +150,37 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
         String alias,
         String[] arguments
     ) {
-        if (command.getName().equalsIgnoreCase("shout")) {
+        if (command.getName().equalsIgnoreCase("shout") || arguments.length == 0) {
             return List.of();
         }
+        String current = arguments[arguments.length - 1];
         if (arguments.length == 1) {
-            return List.of("help", "me", "vip", "prefix", "exchange", "redeem", "shout");
+            java.util.List<String> base = survivalShortcut == null
+                ? List.of("store","friends","guild","party","wallet","help", "me", "vip", "prefix", "exchange", "redeem", "shout", "mention")
+                : List.of("store","friends","guild","party","wallet","help", "me", "vip", "prefix", "exchange", "redeem", "shout", "mention", "shiftf");
+            return filterPrefix(base, current);
+        }
+        if (arguments.length == 2 && arguments[0].equalsIgnoreCase("mention")) {
+            return chatMention == null ? List.of() : filterPrefix(chatMention.completions(), current);
         }
         if (arguments.length == 2 && arguments[0].equalsIgnoreCase("prefix")) {
-            return sender instanceof Player player ? titles.completions(player) : List.of();
+            return sender instanceof Player player ? filterPrefix(titles.completions(player), current) : List.of();
         }
         if (arguments.length == 3 && arguments[0].equalsIgnoreCase("prefix")) {
             return sender instanceof Player player
-                ? titles.completions(player, arguments[1]) : List.of();
+                ? filterPrefix(titles.completions(player, arguments[1]), current) : List.of();
         }
         if (arguments.length == 2 && arguments[0].equalsIgnoreCase("exchange")) {
-            return List.of("1", "10", "100", "max");
+            return filterPrefix(List.of("1", "10", "100", "max"), current);
         }
         return List.of();
+    }
+
+    private static List<String> filterPrefix(List<String> candidates, String input) {
+        String prefix = input == null ? "" : input.toLowerCase(java.util.Locale.ROOT);
+        return candidates.stream()
+            .filter(candidate -> candidate.toLowerCase(java.util.Locale.ROOT).startsWith(prefix))
+            .toList();
     }
 
     private void redeem(Player player, String code) {

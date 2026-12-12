@@ -168,6 +168,20 @@ final class PaperPremiumLogin implements Listener {
         private final AuthMeApi auth = AuthMeApi.getInstance();
         private final DataSource accounts = authMeAccounts(auth);
 
+        private DataSource authMeAccounts(AuthMeApi auth) {
+            // AuthMe 6.0's public API does not expose TOTP status. If its read-only adapter changes,
+            // keep the manual AuthMe login path for everyone instead of skipping a second factor.
+            try {
+                var field = AuthMeApi.class.getDeclaredField("dataSource");
+                if (field.trySetAccessible() && field.get(auth) instanceof DataSource dataSource) return dataSource;
+            } catch (ReflectiveOperationException | RuntimeException exception) {
+                plugin.getLogger().warning("AuthMe account inspection unavailable. Java players will enter their password.");
+                return null;
+            }
+            plugin.getLogger().warning("AuthMe account inspection unavailable. Java players will enter their password.");
+            return null;
+        }
+
         @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
         public void preventIpSessionBypass(RestoreSessionEvent event) {
             Player player = event.getPlayer();
@@ -253,19 +267,5 @@ final class PaperPremiumLogin implements Listener {
 
     private static Component green(String text) {
         return Component.text(text, NamedTextColor.GREEN);
-    }
-
-    private DataSource authMeAccounts(AuthMeApi auth) {
-        // AuthMe 6.0's public API does not expose TOTP status. If its read-only adapter changes,
-        // keep the manual AuthMe login path for everyone instead of skipping a second factor.
-        try {
-            var field = AuthMeApi.class.getDeclaredField("dataSource");
-            if (field.trySetAccessible() && field.get(auth) instanceof DataSource dataSource) return dataSource;
-        } catch (ReflectiveOperationException | RuntimeException exception) {
-            plugin.getLogger().warning("AuthMe account inspection unavailable. Java players will enter their password.");
-            return null;
-        }
-        plugin.getLogger().warning("AuthMe account inspection unavailable. Java players will enter their password.");
-        return null;
     }
 }

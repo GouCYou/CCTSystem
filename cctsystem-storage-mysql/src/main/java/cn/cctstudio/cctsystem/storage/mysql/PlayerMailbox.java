@@ -394,6 +394,11 @@ public final class PlayerMailbox {
         }
     }
 
+    public static void deliverStoreItem(Connection connection,UUID id,UUID player,Reward reward)throws SQLException {
+        if(connection.getAutoCommit())throw new SQLException("Expected store transaction");
+        insert(connection,id,player,new Draft("购买成功","感谢购买，请领取附件。",null,List.of(reward)),"点券商店",false,System.currentTimeMillis());
+    }
+
     private static void insert(Connection connection, UUID id, UUID player, Draft draft, String sender,
                                boolean auto, long now) throws SQLException {
         try (var insert = connection.prepareStatement("""

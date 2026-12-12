@@ -1,0 +1,165 @@
+# 支持 &a、§a、&#12ABEF 等颜色格式。
+request-expiry-seconds: 60
+warmup-seconds: 3
+cancel-on-move: true
+# 仅在请求成功发出后计时，防止短时间反复发送、取消。
+request-cooldown-seconds: 2
+# 仅在传送完成后计时，对所有目标生效。
+success-cooldown-seconds: 10
+
+# 将已有的自定义直传别名（例如 CMI CustomAlias）填在此处。
+# 使用命令名，不带斜杠。普通玩家不能使用这些别名。
+additional-force-aliases: []
+
+effects:
+  particles: true
+  # 留空可关闭对应音效。
+  countdown-sound: minecraft:block.note_block.hat
+  success-sound: minecraft:entity.enderman.teleport
+
+block-menu:
+  title: '&8屏蔽传送请求'
+  rows: 2
+  options:
+    deny-short:
+      mode: DENY
+      minutes: 30
+      slot: 2
+      icon: ORANGE_DYE
+      name: '&e自动拒绝 30 分钟'
+      lore:
+      - '&730 分钟内自动拒绝该玩家的传送请求'
+      - '&7对方会收到请求被拒绝的提示'
+      - '&7可用 /tpblock remove 或 /tpunblock 提前解除'
+    deny-long:
+      mode: DENY
+      minutes: 1440
+      slot: 4
+      icon: RED_DYE
+      name: '&6自动拒绝 24 小时'
+      lore:
+      - '&724 小时内自动拒绝该玩家的传送请求'
+      - '&7对方会收到请求被拒绝的提示'
+      - '&7可用 /tpblock remove 或 /tpunblock 提前解除'
+    deny-permanent:
+      mode: DENY
+      minutes: 0
+      slot: 6
+      icon: BARRIER
+      name: '&c&l永久自动拒绝'
+      lore:
+      - '&7永久自动拒绝该玩家的传送请求'
+      - '&7对方会收到请求被拒绝的提示'
+      - '&7可用 /tpblock remove 或 /tpunblock 随时解除'
+    silent-short:
+      mode: SILENT
+      minutes: 30
+      slot: 11
+      icon: LIGHT_BLUE_DYE
+      name: '&b自动屏蔽 30 分钟'
+      lore:
+      - '&730 分钟内静默屏蔽该玩家的传送请求'
+      - '&7对方正常发送请求，但你不会收到任何提示'
+      - '&7可用 /tpblock remove 或 /tpunblock 提前解除'
+    silent-long:
+      mode: SILENT
+      minutes: 1440
+      slot: 13
+      icon: PURPLE_DYE
+      name: '&d自动屏蔽 24 小时'
+      lore:
+      - '&724 小时内静默屏蔽该玩家的传送请求'
+      - '&7对方正常发送请求，但你不会收到任何提示'
+      - '&7可用 /tpblock remove 或 /tpunblock 提前解除'
+    silent-permanent:
+      mode: SILENT
+      minutes: 0
+      slot: 15
+      icon: OBSIDIAN
+      name: '&5&l永久自动屏蔽'
+      lore:
+      - '&7永久静默屏蔽该玩家的传送请求'
+      - '&7对方正常发送请求，但你不会收到任何提示'
+      - '&7可用 /tpblock remove 或 /tpunblock 随时解除'
+
+buttons:
+  separator: '  '
+  accept:
+    text: '&a[接受]'
+    hover-here: '&a同意传送到该玩家身边'
+    hover: '&a允许该玩家传送到你身边'
+  deny:
+    text: '&c[拒绝]'
+    hover: '&c拒绝这次传送请求'
+  block:
+    text: '&e[屏蔽]'
+    hover: '&e选择自动拒绝或自动屏蔽该玩家的传送请求'
+
+# 玩家占位符保留称号和颜色。列表的剩余时间向上取整为分钟。
+messages:
+  only-player: '&c此命令只能在游戏内使用。'
+  permission: '&c你没有使用此命令的权限。'
+  tphere-usage: '&e用法：/tphere <玩家>'
+  tpahere-usage: '&e用法：/tpahere <玩家>'
+  received-here: '&6玩家 {player} &6邀请你传送到对方身边，接受后你将被传送。'
+  sent-here: '&a已邀请 {player} &a传送到你身边，有效期 {seconds} 秒。'
+  busy: '&e已有传送正在倒计时，请稍后重新发起请求。'
+  request-usage: '&e用法：/tpa <玩家>'
+  accept-usage: '&e用法：/tpaccept [玩家]'
+  deny-usage: '&e用法：/tpdeny [玩家]'
+  cancel-usage: '&e用法：/tpacancel'
+  block-usage: '&e用法：/tpblock <list|remove 玩家>'
+  unblock-usage: '&e用法：/tpunblock <玩家>'
+  admin-tp-usage: '&e用法：/tp <目标> 或 /tp <玩家> <目标>'
+  force-usage: '&e用法：/tpforce <目标> 或 /tpforce <玩家> <目标>'
+  reload-usage: '&e用法：/tpreload'
+  blocked-command: '&c该传送命令不可用，请使用 /tpa <玩家>。'
+  target-missing: '&c该玩家当前不在本服或不可接收请求。'
+  self: '&c你不能向自己发送传送请求。'
+  pending: '&e你已经有一条待处理的传送请求，可用 /tpacancel 取消。'
+  warming-up: '&e你正在等待传送，可用 /tpacancel 取消。'
+  unavailable: '&c传送请求暂时不可用。'
+  request-cooldown: '&e请等待 {seconds} 秒再发送传送请求。'
+  success-cooldown: '&e距离上次传送太近，请等待 {seconds} 秒。'
+  blocked: '&c该玩家目前不接收你的传送请求。'
+  auto-denied: '&c{player} &c自动拒绝了你的传送请求。'
+  received: '&6玩家 {player} &6请求传送到你的位置！'
+  sent: '&a已向 {player} &a发送传送请求，有效期 {seconds} 秒。'
+  expired-sender: '&e你向 {player} &e发出的传送请求已过期。'
+  expired-recipient: '&e{player} &e发来的传送请求已过期。'
+  stale: '&c这条传送请求已失效。'
+  no-incoming: '&e没有可处理的传送请求。'
+  no-outgoing: '&e你当前没有待处理的请求或传送。'
+  accepted: '&a你接受了 {player} &a的传送请求。'
+  accepted-sender: '&a{player} &a接受了你的传送请求。'
+  denied: '&e你拒绝了 {player} &e的传送请求。'
+  denied-sender: '&c{player} &c拒绝了你的传送请求。'
+  cancelled: '&e你取消了传送。'
+  cancelled-recipient: '&e{player} &e取消了传送。'
+  moved: '&c你移动了，传送已取消。'
+  moved-recipient: '&e对方移动了，传送已取消。'
+  interrupted: '&c玩家已离开或无法传送，传送已取消。'
+  failed: '&c传送失败，请稍后重试。'
+  success: '&a已传送到 {player} &a身边。'
+  countdown-title: '&6{seconds}'
+  countdown-subtitle: '&e即将传送，请保持不动'
+  countdown-subtitle-movement-allowed: '&e即将传送'
+  block-mode-deny: '&c自动拒绝'
+  block-mode-silent: '&b自动屏蔽'
+  block-duration-permanent: '永久'
+  block-confirmed: '&a已屏蔽 {player} &a的传送请求，{duration}后自动解除。'
+  block-deny-confirmed: '&a已设置自动拒绝 {player} &a的传送请求，{duration}后自动解除。可用 /tpunblock 提前解除。'
+  block-deny-permanent-confirmed: '&a已永久自动拒绝 {player} &a的传送请求，可用 /tpunblock 解除。'
+  block-silent-confirmed: '&a已设置自动屏蔽 {player} &a的传送请求，{duration}后自动解除。可用 /tpunblock 提前解除。'
+  block-silent-permanent-confirmed: '&a已永久自动屏蔽 {player} &a的传送请求，可用 /tpunblock 解除。'
+  block-empty: '&a你的传送屏蔽名单为空。'
+  block-header: '&6传送屏蔽名单'
+  block-entry: '&e{player} &7· {mode} &7· {duration}'
+  block-entry-hover: '&a点击填写解除屏蔽命令'
+  block-not-found: '&e屏蔽名单中没有该玩家，请用 /tpblock list 查看。'
+  block-removed: '&a已解除对 {player} &a的传送屏蔽。'
+  block-save-failed: '&c屏蔽名单保存失败，请稍后重试。'
+  force-target-missing: '&c找不到指定的在线玩家。'
+  force-success: '&a已将 {player} &a传送至 {target} &a身边。'
+  reloaded: '&a已重载传送配置。'
+  reload-failed: '&c传送配置读取失败，请检查服务端日志。'

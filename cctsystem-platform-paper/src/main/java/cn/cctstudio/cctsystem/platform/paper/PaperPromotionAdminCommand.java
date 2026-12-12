@@ -21,16 +21,21 @@ import cn.cctstudio.cctsystem.redeem.RedeemCodeServiceProvider;
 import cn.cctstudio.cctsystem.redeem.RedeemReward;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -39,12 +44,41 @@ import org.bukkit.command.TabCompleter;
 final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter {
     private static final DateTimeFormatter INPUT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final DateTimeFormatter OUTPUT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private static final DateTimeFormatter DATE_ONLY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+    private static final DateTimeFormatter TIME_ONLY = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter ISO_MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
+
+    Runnable storeReload=()->{};
+    private static final List<String> ROOT_SUBCOMMANDS = List.of(
+        "help", "reload", "member", "discount", "discountcode", "redeem", "mail", "prefix", "suffix"
+    );
+    private static final List<String> MEMBER_ACTIONS = List.of(
+        "info", "grant", "extend", "reclaim", "remove", "pause", "resume", "expiry"
+    );
+    private static final List<String> MEMBER_TIER_ACTIONS = List.of("grant", "extend", "reclaim", "remove");
+    private static final List<String> MEMBER_DAY_ACTIONS = List.of("grant", "extend");
+    private static final List<String> AFFIX_ACTIONS = List.of("add", "remove", "list");
+    private static final List<String> MAIL_ACTIONS = List.of("send", "edit", "list");
+    private static final List<String> DISCOUNT_ACTIONS = List.of("create", "stop", "list", "info");
+    private static final List<String> DISCOUNT_CODE_ACTIONS = List.of("create", "edit", "delete", "list");
+    private static final List<String> DEFAULT_TIERS = List.of("vip", "vip_plus", "mvp", "mvp_plus");
+    private static final List<String> DAY_PRESETS = List.of("7", "30", "90", "180", "365");
+    private static final List<String> AFFIX_DAY_PRESETS = List.of("-1", "7", "30", "90", "365");
+    private static final List<String> PERCENT_PRESETS = List.of("10%", "15%", "20%", "25%", "30%", "50%");
+    private static final List<String> REDEEM_COUNT_PRESETS = List.of("1", "5", "10", "20", "50");
+    private static final List<String> REDEEM_MAX_USES_PRESETS = List.of("1", "5", "10", "50", "100");
+    private static final List<String> REDEEM_POINTS_PRESETS = List.of("100", "500", "1000", "2000", "5000");
+    private static final List<String> REDEEM_VALIDITY_PRESETS = List.of("7", "30", "90", "365", "never");
+    private static final List<String> PER_USER_LIMIT_PRESETS = List.of("1", "3", "5", "unlimited");
+    private static final List<String> MAX_USERS_PRESETS = List.of("10", "50", "100", "unlimited");
 
     private final CctConfig config;
     private final ProviderRegistry providers;
     private final PlatformTaskExecutor platformTasks;
     private final CctLogger logger;
     private final ZoneId timezone;
+    private final Clock clock;
+    private final Supplier<List<String>> onlinePlayersSupplier;
     private final PaperMessages messages;
     private final PaperMenus menus;
     private final PaperTitleService titles;
@@ -61,11 +95,39 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         PaperTitleService titles,
         PaperMailbox mailbox
     ) {
+        this(
+            providers,
+            platformTasks,
+            config,
+            logger,
+            messages,
+            menus,
+            titles,
+            mailbox,
+            Clock.system(ZoneId.of(config.promotion().timezone())),
+            PaperPromotionAdminCommand::bukkitOnlinePlayerNames
+        );
+    }
+
+    PaperPromotionAdminCommand(
+        ProviderRegistry providers,
+        PlatformTaskExecutor platformTasks,
+        CctConfig config,
+        CctLogger logger,
+        PaperMessages messages,
+        PaperMenus menus,
+        PaperTitleService titles,
+        PaperMailbox mailbox,
+        Clock clock,
+        Supplier<List<String>> onlinePlayersSupplier
+    ) {
         this.config = config;
         this.providers = providers;
         this.platformTasks = platformTasks;
         this.logger = logger;
         this.timezone = ZoneId.of(config.promotion().timezone());
+        this.clock = clock;
+        this.onlinePlayersSupplier = onlinePlayersSupplier;
         this.messages = messages;
         this.menus = menus;
         this.titles = titles;
@@ -84,8 +146,15 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         }
         if (args[0].equalsIgnoreCase("reload")) {
             try {
-                messages.reload();
-                menus.reload();
+                if(args.length>2||args.length==2&&!args[1].equalsIgnoreCase("store")){
+                    sender.sendMessage("/cctadmin reload [store]");
+                    return true;
+                }
+                if(args.length==1){
+                    messages.reload();
+                    menus.reload();
+                }
+                storeReload.run();
                 sender.sendMessage(messages.chat("commands.reloaded"));
             } catch (RuntimeException exception) {
                 logger.warn("Unable to reload menu configuration", exception);
@@ -159,7 +228,7 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
             if (!(action.equals("create") || update) || args.length < 7+offset) throw new IllegalArgumentException();
             String code = args[2+offset].equalsIgnoreCase("random") ? UUID.randomUUID().toString().replace("-", "").substring(0,12).toUpperCase(java.util.Locale.ROOT) : args[2+offset];
             int off = new BigDecimal(args[3+offset].replace("%", "")).multiply(BigDecimal.valueOf(100)).intValueExact();
-            String tier = args[4+offset].equalsIgnoreCase("all") ? null : args[4+offset];
+            String tier = args[4+offset].equalsIgnoreCase("all") ? null : tierKey(args[4+offset]);
             if (tier != null && config.membership().tiers().stream().noneMatch(t -> t.key().equals(tier))) throw new IllegalArgumentException();
             Instant starts = args[5+offset].equalsIgnoreCase("now") ? Instant.now() : LocalDateTime.parse(args[5+offset]).atZone(timezone).toInstant();
             Instant ends = args[6+offset].equalsIgnoreCase("permanent") ? Instant.parse("9999-12-31T00:00:00Z") : LocalDateTime.parse(args[6+offset]).atZone(timezone).toInstant();
@@ -198,7 +267,7 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
                 noteIndex = 7;
             } else if (type.equals("membership")) {
                 if (args.length < 8) throw new IllegalArgumentException();
-                reward = RedeemReward.membership(args[5], Integer.parseInt(args[6]));
+                reward = RedeemReward.membership(tierKey(args[5]), Integer.parseInt(args[6]));
                 validityIndex = 7;
                 noteIndex = 8;
             } else {
@@ -405,7 +474,7 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         if (!end.isAfter(now) || offBps < 1 || offBps > 10_000) {
             throw new IllegalArgumentException("Invalid discount value");
         }
-        String target = args[6].equalsIgnoreCase("all") ? null : args[6].toLowerCase(java.util.Locale.ROOT);
+        String target = args[6].equalsIgnoreCase("all") ? null : tierKey(args[6]);
         String reason = args.length > 7
             ? String.join(" ", Arrays.copyOfRange(args, 7, args.length))
             : messages.raw("admin.default-promotion-note");
@@ -491,44 +560,240 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         String alias,
         String[] args
     ) {
+        if (!sender.hasPermission("cctsystem.admin") || args.length == 0) {
+            return List.of();
+        }
+        String current = args[args.length - 1];
         if (args.length == 1) {
-            return List.of("help", "reload", "discountcode", "discount", "member", "redeem", "mail", "prefix", "suffix");
+            return filterPrefix(ROOT_SUBCOMMANDS, current);
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("mail")) return List.of("send", "edit", "list");
-        if (args.length == 2 && args[0].equalsIgnoreCase("discountcode")) return List.of("create","edit","delete","list");
-        if (args.length == 2 && (args[0].equalsIgnoreCase("prefix")
-            || args[0].equalsIgnoreCase("suffix"))) {
-            return List.of("add", "remove", "list");
+        String root = args[0].toLowerCase(Locale.ROOT);
+        return switch (root) {
+            case "reload" -> args.length==2 ? filterPrefix(List.of("store"),current) : List.of();
+            case "member" -> completeMember(args, current);
+            case "prefix", "suffix" -> completeAffix(args, current);
+            case "mail" -> completeMail(args, current);
+            case "redeem" -> completeRedeem(args, current);
+            case "discount" -> completeDiscount(args, current);
+            case "discountcode" -> completeDiscountCode(args, current);
+            default -> List.of();
+        };
+    }
+
+    private List<String> completeMember(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(MEMBER_ACTIONS, current);
         }
-        if (args.length == 3 && args[0].equalsIgnoreCase("prefix")) {
-            return pluginPlayerNames();
+        String action = args[1].toLowerCase(Locale.ROOT);
+        if (!MEMBER_ACTIONS.contains(action)) {
+            return List.of();
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("redeem")) {
-            return List.of("generate");
+        if (args.length == 3) {
+            return completePlayerNames(current);
         }
-        if (args.length == 3 && args[0].equalsIgnoreCase("redeem")) {
-            return List.of("points", "membership");
+        if (args.length == 4) {
+            if (MEMBER_TIER_ACTIONS.contains(action)) {
+                return filterPrefix(configuredTierKeys(), current);
+            }
+            if (action.equals("expiry")) {
+                return filterPrefix(datePresets(), current);
+            }
+            return List.of();
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("member")) {
-            return List.of(
-                "info", "grant", "extend", "reclaim", "remove", "pause", "resume", "expiry"
-            );
-        }
-        if (args.length == 4 && args[0].equalsIgnoreCase("member")
-            && List.of("grant", "extend", "reclaim", "remove")
-                .contains(args[1].toLowerCase(java.util.Locale.ROOT))) {
-            return List.of("vip", "vip_plus", "mvp", "mvp_plus");
-        }
-        if (args.length == 2 && args[0].equalsIgnoreCase("discount")) {
-            return List.of("create", "stop", "list", "info");
-        }
-        if (args.length == 3 && args[1].equalsIgnoreCase("create")) {
-            return List.of("membership");
-        }
-        if (args.length == 7 && args[1].equalsIgnoreCase("create")) {
-            return List.of("all", "vip", "vip_plus", "mvp", "mvp_plus");
+        if (args.length == 5) {
+            if (MEMBER_DAY_ACTIONS.contains(action)) {
+                return filterPrefix(DAY_PRESETS, current);
+            }
+            if (action.equals("expiry")) {
+                return filterPrefix(timePresets(), current);
+            }
         }
         return List.of();
+    }
+
+    private List<String> completeAffix(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(AFFIX_ACTIONS, current);
+        }
+        String action = args[1].toLowerCase(Locale.ROOT);
+        if (!AFFIX_ACTIONS.contains(action)) {
+            return List.of();
+        }
+        if (args.length == 3) {
+            return completePlayerNames(current);
+        }
+        if (args.length == 4 && action.equals("add")) {
+            return filterPrefix(AFFIX_DAY_PRESETS, current);
+        }
+        return List.of();
+    }
+
+    private List<String> completeMail(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(MAIL_ACTIONS, current);
+        }
+        if (args.length == 3 && args[1].equalsIgnoreCase("send")) {
+            return completePlayerNames(current);
+        }
+        return List.of();
+    }
+
+    private List<String> completeRedeem(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(List.of("generate"), current);
+        }
+        if (!args[1].equalsIgnoreCase("generate")) {
+            return List.of();
+        }
+        if (args.length == 3) {
+            return filterPrefix(List.of("points", "membership"), current);
+        }
+        String type = args[2].toLowerCase(Locale.ROOT);
+        if (!type.equals("points") && !type.equals("membership")) {
+            return List.of();
+        }
+        if (args.length == 4) {
+            return filterPrefix(REDEEM_COUNT_PRESETS, current);
+        }
+        if (args.length == 5) {
+            return filterPrefix(REDEEM_MAX_USES_PRESETS, current);
+        }
+        if (type.equals("points")) {
+            if (args.length == 6) {
+                return filterPrefix(REDEEM_POINTS_PRESETS, current);
+            }
+            if (args.length == 7) {
+                return filterPrefix(REDEEM_VALIDITY_PRESETS, current);
+            }
+            return List.of();
+        }
+        if (args.length == 6) {
+            return filterPrefix(configuredTierKeys(), current);
+        }
+        if (args.length == 7) {
+            return filterPrefix(DAY_PRESETS, current);
+        }
+        if (args.length == 8) {
+            return filterPrefix(REDEEM_VALIDITY_PRESETS, current);
+        }
+        return List.of();
+    }
+
+    private List<String> completeDiscount(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(DISCOUNT_ACTIONS, current);
+        }
+        if (!args[1].equalsIgnoreCase("create")) {
+            return List.of();
+        }
+        return switch (args.length) {
+            case 3 -> filterPrefix(List.of("membership"), current);
+            case 4 -> filterPrefix(PERCENT_PRESETS, current);
+            case 5 -> filterPrefix(datePresets(), current);
+            case 6 -> filterPrefix(timePresets(), current);
+            case 7 -> filterPrefix(allAndTierKeys(), current);
+            default -> List.of();
+        };
+    }
+
+    private List<String> completeDiscountCode(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(DISCOUNT_CODE_ACTIONS, current);
+        }
+        String action = args[1].toLowerCase(Locale.ROOT);
+        if (!action.equals("create") && !action.equals("edit")) {
+            return List.of();
+        }
+        int offset = action.equals("edit") ? 1 : 0;
+        int logicalIndex = args.length - 1 - offset;
+        return switch (logicalIndex) {
+            case 2 -> filterPrefix(List.of("random"), current);
+            case 3 -> filterPrefix(PERCENT_PRESETS, current);
+            case 4 -> filterPrefix(allAndTierKeys(), current);
+            case 5 -> filterPrefix(isoStartPresets(), current);
+            case 6 -> filterPrefix(isoEndPresets(), current);
+            case 7 -> filterPrefix(PER_USER_LIMIT_PRESETS, current);
+            case 8 -> filterPrefix(MAX_USERS_PRESETS, current);
+            default -> List.of();
+        };
+    }
+
+    private List<String> completePlayerNames(String current) {
+        String query = current == null ? "" : current.toLowerCase(Locale.ROOT);
+        List<String> names = onlinePlayersSupplier.get().stream()
+            .filter(name -> name != null && !name.isBlank())
+            .distinct()
+            .sorted(String.CASE_INSENSITIVE_ORDER)
+            .toList();
+        if (query.isEmpty()) {
+            return names;
+        }
+        List<String> prefixMatches = names.stream()
+            .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(query))
+            .toList();
+        if (!prefixMatches.isEmpty()) {
+            return prefixMatches;
+        }
+        return names.stream()
+            .filter(name -> name.toLowerCase(Locale.ROOT).contains(query))
+            .toList();
+    }
+
+    private List<String> configuredTierKeys() {
+        List<String> configured = config.membership().tiers().stream()
+            .map(tier -> tier.key())
+            .filter(key -> key != null && !key.isBlank())
+            .toList();
+        return configured.isEmpty() ? DEFAULT_TIERS : configured;
+    }
+
+    private List<String> allAndTierKeys() {
+        List<String> options = new ArrayList<>();
+        options.add("all");
+        options.addAll(configuredTierKeys());
+        return options;
+    }
+
+    private List<String> datePresets() {
+        LocalDate today = LocalDate.now(clock.withZone(timezone));
+        return List.of(
+            DATE_ONLY.format(today),
+            DATE_ONLY.format(today.plusDays(7)),
+            DATE_ONLY.format(today.plusDays(30))
+        );
+    }
+
+    private List<String> timePresets() {
+        String now = TIME_ONLY.format(LocalDateTime.now(clock.withZone(timezone)));
+        List<String> options = new ArrayList<>(List.of("00:00", "12:00", "23:59"));
+        if (!options.contains(now)) {
+            options.add(now);
+        }
+        return options;
+    }
+
+    private List<String> isoStartPresets() {
+        LocalDateTime now = LocalDateTime.now(clock.withZone(timezone));
+        return List.of("now", ISO_MINUTE.format(now));
+    }
+
+    private List<String> isoEndPresets() {
+        LocalDate today = LocalDate.now(clock.withZone(timezone));
+        return List.of(
+            "permanent",
+            ISO_MINUTE.format(today.plusDays(7).atTime(23, 59)),
+            ISO_MINUTE.format(today.plusDays(30).atTime(23, 59))
+        );
+    }
+
+    private static List<String> filterPrefix(List<String> candidates, String current) {
+        String query = current == null ? "" : current.toLowerCase(Locale.ROOT);
+        if (query.isEmpty()) {
+            return candidates;
+        }
+        return candidates.stream()
+            .filter(candidate -> candidate.toLowerCase(Locale.ROOT).startsWith(query))
+            .toList();
     }
 
     private void main(Runnable action) {
@@ -559,13 +824,21 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         return value.length() <= 64 ? value : value.substring(0, 64);
     }
 
-    private static String tierKey(String value) {
-        return switch (value.toLowerCase(java.util.Locale.ROOT)) {
+    private String tierKey(String value) {
+        String normalized = value.toLowerCase(Locale.ROOT);
+        return switch (normalized) {
             case "vip+", "vipp", "vip_plus" -> "vip_plus";
             case "mvp+", "mvpp", "mvp_plus" -> "mvp_plus";
             case "vip" -> "vip";
             case "mvp" -> "mvp";
-            default -> throw new IllegalArgumentException("Unknown membership tier");
+            default -> {
+                boolean configured = config.membership().tiers().stream()
+                    .anyMatch(tier -> tier.key().equals(normalized));
+                if (configured) {
+                    yield normalized;
+                }
+                throw new IllegalArgumentException("Unknown membership tier");
+            }
         };
     }
 
@@ -655,8 +928,10 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         });
     }
 
-    private List<String> pluginPlayerNames() {
-        return org.bukkit.Bukkit.getOnlinePlayers().stream().map(org.bukkit.entity.Player::getName).toList();
+    private static List<String> bukkitOnlinePlayerNames() {
+        return org.bukkit.Bukkit.getOnlinePlayers().stream()
+            .map(org.bukkit.entity.Player::getName)
+            .toList();
     }
 
     private void memberUsage(CommandSender sender) {

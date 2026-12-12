@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import cn.cctstudio.cctsystem.storage.mysql.SocialBindingLookup.Status;
+import cn.cctstudio.cctsystem.core.config.MembershipTierConfig;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -33,6 +35,23 @@ final class JdbcMembershipService implements MembershipService {
     private final Set<String> managedGroups;
     private final Runnable projectionSignal;
     private final boolean requireSocialBinding;
+    private List<MembershipTierConfig> policies=List.of();
+    JdbcMembershipService policies(List<MembershipTierConfig> tiers) {
+        policies=List.copyOf(tiers);
+        store.setPolicies(policies);
+        return this;
+    }
+    private boolean required(String key) {
+        return requireSocialBinding && policies.stream().filter(t->t.key().equals(key))
+            .findFirst().map(MembershipTierConfig::bindingRequired).orElse(true);
+    }
+    private Promotion best(Promotion current,String key,Status status,Instant now) {
+        for(var tier:policies) if(tier.key().equals(key)) for(var offer:tier.bindingOffers()) {
+            if(offer.offBps()>current.percentOffBps() && offer.applies(status.qq(),status.discord(),now))
+                current=new Promotion(null,"绑定专享",key,offer.offBps(),now,offer.until(),0,"BINDING");
+        }
+        return current;
+    }
 
     JdbcMembershipService(
         JdbcMembershipStore store,
@@ -124,6 +143,7 @@ final class JdbcMembershipService implements MembershipService {
             List<CompletableFuture<MembershipMenuTier>> tiers = new ArrayList<>();
             for (MembershipTier tier : context.catalog()) {
                 tiers.add(promotions.activeForMembership(tier.key(), now)
+                    .thenApply(active -> best(active,tier.key(),context.sociallyBound(),now))
                     .thenApply(automatic -> code.active() && (code.targetTierKey()==null || code.targetTierKey().equals(tier.key())) && code.percentOffBps()>automatic.percentOffBps() ? code : automatic)
                     .thenApply(promotion -> new MembershipMenuTier(
                         tier,
@@ -161,7 +181,7 @@ final class JdbcMembershipService implements MembershipService {
         Instant now = clock.instant();
         return context(playerUuid, now)
             .thenCompose(context -> {
-                ensureSocialBinding(context.sociallyBound());
+                if(required(normalizedTier)) ensureSocialBinding(context.sociallyBound().qq() || context.sociallyBound().discord());
                 MembershipPurchasePolicy.ensureAccess(context.access(), purchaseBlockedGroups);
                 MembershipTier target = context.catalog().stream()
                     .filter(tier -> tier.key().equals(normalizedTier) && tier.enabled())
@@ -170,6 +190,7 @@ final class JdbcMembershipService implements MembershipService {
                         "MEMBERSHIP_TIER_UNAVAILABLE", "Membership tier is unavailable", false
                     ));
                 return promotions.activeForMembership(normalizedTier, now)
+                    .thenApply(active -> best(active,normalizedTier,context.sociallyBound(),now))
                     .thenCompose(automatic -> {
                         if (discountCode == null || discountCode.isBlank()) return CompletableFuture.completedFuture(automatic);
                         return promotions.forCode(discountCode, normalizedTier, playerUuid, now).handle((code, failure) -> {
@@ -205,7 +226,11 @@ final class JdbcMembershipService implements MembershipService {
             request.tierKey(),
             request.months(),
             request.upgradeMode(), request.discountCode()
-        ).thenCompose(quote -> store.prepare(request, quote, orderId, operationId, clock.instant()))
+        ).thenCompose(quote -> {
+            if(request.confirmedPrice()!=null && request.confirmedPrice()!=quote.finalPricePoints())
+                throw new MembershipException("MEMBERSHIP_QUOTE_STALE","Price changed, confirm again",false);
+            return store.prepare(request,quote,orderId,operationId,clock.instant());
+        })
             .thenCompose(prepared -> {
                 if (!prepared.proceed()) {
                     return CompletableFuture.completedFuture(prepared.existingResult());
@@ -329,9 +354,9 @@ final class JdbcMembershipService implements MembershipService {
     private CompletionStage<QuoteContext> context(UUID playerUuid, Instant now) {
         CompletionStage<List<MembershipTier>> catalog = store.catalog();
         CompletionStage<MembershipAccess> access = accessGateway.access(playerUuid);
-        CompletionStage<Boolean> sociallyBound = requireSocialBinding
+        CompletionStage<Status> sociallyBound = requireSocialBinding
             ? store.sociallyBound(playerUuid)
-            : CompletableFuture.completedFuture(true);
+            : CompletableFuture.completedFuture(new Status(false,false));
         CompletionStage<AccessContext> membership = access.thenCompose(membershipAccess ->
             store.reconcileAndSummary(
                 playerUuid,
@@ -406,10 +431,14 @@ final class JdbcMembershipService implements MembershipService {
             : "MEMBERSHIP_TIER_UNAVAILABLE";
     }
 
+    private CompletionStage<Integer> permanent(PreparedMembershipOrder order,boolean refund){
+        if(policies.stream().anyMatch(t->t.key().equals(order.quote().targetTier().key())&&t.allowTemporary()))
+            return store.tickets(order,refund);
+        return CompletableFuture.completedFuture(order.quote().finalPricePoints());
+    }
     private CompletionStage<MembershipOrderResult> debitAndApply(PreparedMembershipOrder prepared) {
         UUID orderId = prepared.orderId();
-        int price = prepared.quote().finalPricePoints();
-        return store.pointsDebitRequested(orderId).thenCompose(ignored -> {
+        return store.pointsDebitRequested(orderId).thenCompose(ignored -> permanent(prepared,false)).thenCompose(price -> {
             CompletionStage<PointsMutationResult> debit;
             if (price == 0) {
                 debit = store.recordZeroPointDebit(
@@ -434,9 +463,9 @@ final class JdbcMembershipService implements MembershipService {
     ) {
         UUID orderId = prepared.orderId();
         return switch (debit.disposition()) {
-            case REJECTED -> store.failDebit(orderId, Objects.requireNonNullElse(
+            case REJECTED -> permanent(prepared,true).thenCompose(amount -> store.failDebit(orderId, Objects.requireNonNullElse(
                     debit.errorCode(), "POINTS_DEBIT_REJECTED"
-                ))
+                )))
                 .thenCompose(ignored -> store.result(orderId));
             case AMBIGUOUS -> store.reviewRequired(
                     orderId,
@@ -515,9 +544,8 @@ final class JdbcMembershipService implements MembershipService {
 
     private CompletionStage<MembershipOrderResult> compensate(PreparedMembershipOrder prepared) {
         UUID orderId = prepared.orderId();
-        int price = prepared.quote().finalPricePoints();
         return store.beginCompensation(orderId, "MEMBERSHIP_APPLY_FAILED")
-            .thenCompose(ignored -> {
+            .thenCompose(ignored -> permanent(prepared,true)).thenCompose(price -> {
                 if (price == 0) {
                     return store.compensated(orderId).thenCompose(nothing -> store.result(orderId));
                 }
@@ -608,7 +636,7 @@ final class JdbcMembershipService implements MembershipService {
         MembershipSummary summary,
         List<MembershipTier> catalog,
         MembershipAccess access,
-        boolean sociallyBound
+        Status sociallyBound
     ) {
     }
 }

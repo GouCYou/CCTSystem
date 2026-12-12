@@ -16,6 +16,7 @@ commands:
     - "&e/cct exchange [1|10|100|max] &7- 兑换点券"
     - "&e/cct redeem <兑换码> &7- 使用兑换码"
     - "&e/cct shout <内容> &7- 发送跨服消息"
+    - "&e/cct mention [配色] &7- 自定义被 @ 时的渐变颜色"
     - "&e/nick &7- 打开书本式匿名身份设置"
     - "&e/unnick &7- 关闭匿名身份"
     - "&e/rewards &7- 打开奖励中心"
@@ -77,33 +78,49 @@ chat:
     duel: "决斗"
     duels: "决斗"
     login: "登录"
+    parkour: "跑酷"
 
 nickname:
-  usage: "&7使用 /nick [random|rank <等级>|skin <RESET/RANDOM/REAL>|reuse|reset]"
+  usage: "&7使用 /nick [random|rank <等级>|name <昵称>|skin <玩家 ID/RANDOM/REAL>|reuse|reset]"
   processing: "&e正在保存匿名身份…"
   enabled: "&a匿名身份已启用：{identity}"
   disabled: "&a匿名身份已关闭"
   save-failed: "&c匿名身份保存失败，请稍后重试"
-  name-in-use: "&c这个昵称刚刚被其他玩家使用，请重新随机"
+  name-in-use: "&c这个昵称已被使用，请换一个"
   invalid-name: "&c昵称只能包含 3-16 位英文字母、数字或下划线"
   invalid-rank: "&c无效的匿名称号"
-  invalid-skin: "&c无效的匿名皮肤选项"
+  invalid-skin: "&c请输入 Java 版玩家 ID，或使用 REAL、RANDOM、Steve、Alex"
+  skin-unavailable: "&c未能读取所选皮肤。请检查 Java 版玩家 ID 或稍后重试"
   no-previous: "&c没有可复用的历史昵称"
   daily-limit: "&c今天已经更换过 6 次昵称，请明天再试"
   book:
     title: "&8匿名身份"
-    intro: "&0匿名身份会隐藏你的真实昵称、称号与皮肤。所有操作都会记录，管理员仍可识别真实身份。"
+    intro: "&0选择游戏中显示的 ID、称号与皮肤。管理员仍可查看你的真实账号。"
     start: "&2&l[我已了解，开始设置]"
     choose-rank: "&0请选择匿名时显示的称号："
     choose-skin: "&0请选择匿名时使用的皮肤："
-    choose-name: "&0请选择要使用的随机昵称："
-    skin-real: "&2[使用真实皮肤]"
+    choose-name: "&0请选择要使用的昵称："
+    skin-real: "&2[使用原皮肤]"
     skin-steve: "&2[Steve]"
     skin-alex: "&2[Alex]"
     skin-random: "&2[随机皮肤]"
+    skin-custom: "&1[使用指定玩家的皮肤]"
+    name-custom: "&1[输入自定义 ID]"
+    edit-name: "&1[更改 ID]"
+    edit-skin: "&1[更改皮肤]"
+    turn-off: "&4[关闭匿名身份]"
+    chosen-skin: "&0皮肤 &1{skin}"
+    original-skin: "原皮肤"
     use-name: "&2&l[使用这个昵称]"
-    reroll: "&1[换一个随机昵称]"
+    reroll: "&1[换一个随机 ID]"
     reuse: "&5[复用上一个昵称]"
+  input:
+    name: "&e请在 60 秒内打开聊天栏，输入 3–16 位字母、数字或下划线作为 ID。输入取消可返回书本。"
+    skin: "&e请在 60 秒内打开聊天栏，输入要使用其皮肤的 Java 版玩家 ID。输入取消可返回书本。"
+    invalid-skin: "&c请输入有效的 Java 版玩家 ID，或输入取消返回。"
+    checking-skin: "&e正在读取该玩家的皮肤…"
+    cancelled: "&7已取消输入。"
+    expired: "&7输入已超时。请打开书本重试。"
   menu:
     title: "&8匿名身份"
     profile-lore:
@@ -165,7 +182,7 @@ lobby:
 
 menus:
   personal:
-    title: "&8个人中心"
+    title: "&8个人档案"
     membership-name: "&b会员中心"
     membership-lore: ["&7查看等级与价格"]
     exchange-name: "&a金币兑换"
@@ -179,6 +196,8 @@ menus:
     nickname-lore: ["&7打开 /cct nick 匿名身份设置"]
     mail-name: "&a邮件"
     mail-lore: ["&7在聊天栏查看未读邮件与待领取附件"]
+    mention-name: "&e艾特配色"
+    mention-lore: ["&7自定义他人 @ 你时的渐变颜色"]
     close-name: "&c关闭"
 
   membership:
@@ -277,7 +296,7 @@ menus:
     incomplete: "购买未完成"
 
 titles:
-  staff-only: "&c只有志愿者及以上工作人员可以更换称号"
+  staff-only: "&c没有权限"
   loading: "&e称号资料正在加载，请稍后再试"
   not-available: "&c这个称号不在你的称号库中，或高于你的实际权限组"
   saving: "&e正在保存称号…"

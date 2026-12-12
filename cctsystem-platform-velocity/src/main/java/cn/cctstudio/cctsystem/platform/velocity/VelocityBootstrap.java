@@ -29,6 +29,7 @@ import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyPingEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
+import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.Dependency;
@@ -71,7 +72,8 @@ import org.slf4j.Logger;
     authors = {"GouC"},
     dependencies = {
         @Dependency(id = "skinsrestorer", optional = true),
-        @Dependency(id = "luckperms", optional = true)
+        @Dependency(id = "luckperms", optional = true),
+        @Dependency(id = "tab", optional = true)
     }
 )
 public final class VelocityBootstrap {
@@ -84,11 +86,15 @@ public final class VelocityBootstrap {
     private final ProxyServer proxy;
     private final Path dataDirectory;
     private final VelocityLogger logger;
+    private final VelocityNetworkTeleport networkTeleport;
     private final Set<UUID> vanished = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final VelocityNetworkMentions networkMentions;
     private final Map<UUID, Instant> shoutCooldowns = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile ReloadingChatFilter chatFilter;
     private volatile CctRuntime runtime;
     private volatile VelocityLagCompensation lagCompensation;
+    private volatile VelocityTabIntegration tabIntegration;
+    private volatile VelocityNickProfiles nickProfiles;
 
     /** Read-only account status for the navigation plugin. */
     public CompletableFuture<Map<String, Boolean>> navigationBindings(UUID playerUuid) {
@@ -106,9 +112,61 @@ public final class VelocityBootstrap {
         }, current.executors().blocking());
     }
 
+    private void forwardFriendMessage(Player sender, String arguments,boolean jump) {
+        String[] parts = jump?new String[]{arguments,""}:arguments.strip().split("\\s+", 2);
+        CctRuntime current = runtime;
+        if (parts.length != 2 || current == null) {
+            sender.sendMessage(Component.text("用法 /msg 好友名 消息"));
+            return;
+        }
+        Player target = proxy.getPlayer(parts[0]).orElse(null);
+        if (target == null || vanished.contains(target.getUniqueId())
+            || target.getCurrentServer().map(c -> c.getServerInfo().getName().equals("login")).orElse(true)) {
+            sender.sendMessage(Component.text("好友暂时不在线。"));
+            return;
+        }
+        String from = sender.getUniqueId().toString(), to = target.getUniqueId().toString();
+        String body = chatFilter == null ? parts[1] : chatFilter.filter(parts[1]);
+        CompletableFuture.supplyAsync(() -> {
+            try (var c = current.providers().find(DatabaseProvider.KEY).orElseThrow().connection();
+                 var st = c.prepareStatement("SELECT 1 FROM cct_friends WHERE a=? AND b=? AND state='friends' AND NOT EXISTS (SELECT 1 FROM cct_social_preferences WHERE uid=? AND setting_id IN (3,?) AND setting_value=1)")) {
+                st.setString(1, from.compareTo(to)<0 ? from : to);
+                st.setString(2, from.compareTo(to)<0 ? to : from);
+                st.setString(3,to);
+                st.setInt(4,jump?4:2);
+                try(var r=st.executeQuery()){if(!r.next())return false;}
+                if(!jump)try(var save=c.prepareStatement("REPLACE INTO cct_last_contact VALUES(?,?)")){
+                    save.setString(1,to);save.setString(2,from);save.executeUpdate();
+                }
+                return true;
+            } catch (java.sql.SQLException e) {
+                throw new java.util.concurrent.CompletionException(e);
+            }
+        },current.executors().blocking()).whenComplete((friends,error) -> {
+            if (error != null || !Boolean.TRUE.equals(friends) || !target.isActive() || vanished.contains(target.getUniqueId())) {
+                sender.sendMessage(Component.text("暂时无法向该玩家发送好友消息。"));
+                return;
+            }
+            if(jump){
+                target.getCurrentServer().filter(sc->!sc.getServerInfo().getName().equals("login") && sender.isActive()
+                    && (nickProfiles==null || nickProfiles.publicNickname(target.getUniqueId())==null))
+                    .ifPresent(sc->sender.createConnectionRequest(sc.getServer()).fireAndForget());
+                return;
+            }
+            String alias = nickProfiles == null ? null : nickProfiles.publicNickname(sender.getUniqueId());
+            target.sendMessage(Component.text("[私信] "+(alias==null?sender.getUsername():alias)+" » "+body));
+            sender.sendMessage(Component.text("[私信] 你 → "+target.getUsername()+" » "+body));
+        });
+    }
+
     @Inject
     public VelocityBootstrap(ProxyServer proxy, Logger logger, @DataDirectory Path dataDirectory) {
         this.proxy = proxy;
+        this.networkTeleport = new VelocityNetworkTeleport(this, proxy, NETWORK_CHANNEL);
+        this.networkMentions = new VelocityNetworkMentions(proxy, NETWORK_CHANNEL, vanished::contains, uuid -> {
+            VelocityNickProfiles current = nickProfiles;
+            return current == null ? null : current.publicNickname(uuid);
+        });
         this.logger = new VelocityLogger(logger);
         this.dataDirectory = dataDirectory;
     }
@@ -140,11 +198,17 @@ public final class VelocityBootstrap {
             }
             configureInfrastructure(created);
             configurePremiumLogin(created);
+            tabIntegration = new VelocityTabIntegration(this, proxy, logger);
+            nickProfiles = new VelocityNickProfiles(proxy, logger);
+            proxy.getScheduler().buildTask(this, tabIntegration::registerSorting)
+                .repeat(Duration.ofSeconds(1)).schedule();
             proxy.getScheduler().buildTask(this, this::refreshVanishTab)
                 .delay(Duration.ofSeconds(1))
                 .repeat(Duration.ofSeconds(1))
                 .schedule();
             runtime = created;
+            proxy.getScheduler().buildTask(this,this::sweepParties)
+                .delay(Duration.ofSeconds(5)).repeat(Duration.ofSeconds(5)).schedule();
             created.start().whenComplete((ignored, throwable) -> {
                 if (throwable == null) {
                     logger.info("CCTSystem Velocity node is ready");
@@ -166,6 +230,45 @@ public final class VelocityBootstrap {
             new ByteArrayInputStream(event.getData())
         )) {
             String type = input.readUTF();
+            if ("HEAD_LOOKUP".equals(type)) {
+                var current=runtime;
+                if(current==null||connection.getPlayer().getCurrentServer().orElse(null)!=connection)return;
+                UUID token=UUID.fromString(input.readUTF()),id=UUID.fromString(input.readUTF());
+                String name=input.readUTF();
+                if(name.isBlank()||name.length()>24)return;
+                current.providers().find(cn.cctstudio.cctsystem.skins.SkinAvatarServiceProvider.KEY).ifPresent(service->
+                    java.util.concurrent.CompletableFuture.supplyAsync(()->{
+                        try(var db=current.providers().find(DatabaseProvider.KEY).orElseThrow().connection();
+                            var st=db.prepareStatement("SELECT BIN_TO_UUID(mojang_uuid) FROM cct_java_login_rewards WHERE player_uuid=UUID_TO_BIN(?) AND unlinked_at IS NULL")){
+                            st.setString(1,id.toString());
+                            try(var rs=st.executeQuery()){return rs.next()?UUID.fromString(rs.getString(1)):null;}
+                        }catch(java.sql.SQLException ex){return null;}
+                    },current.executors().blocking()).thenCompose(official->service.head(id,name,official))
+                    .exceptionally(error->"").thenAccept(hash->{
+                        if(connection.getPlayer().getCurrentServer().orElse(null)!=connection)return;
+                        try(var bytes=new java.io.ByteArrayOutputStream();var out=new java.io.DataOutputStream(bytes)){
+                            out.writeUTF("HEAD_RESULT");out.writeUTF(token.toString());out.writeUTF(id.toString());out.writeUTF(hash);
+                            connection.sendPluginMessage(NETWORK_CHANNEL,bytes.toByteArray());
+                        }catch(java.io.IOException ignored){}
+                    }));
+                return;
+            }
+            if ("MENTION_PROFILE".equals(type)) {
+                networkMentions.update(connection, input);
+                return;
+            }
+            if ("MENTION_DIRECTORY_REQUEST".equals(type)) {
+                networkMentions.sendDirectory(connection);
+                return;
+            }
+            if ("TP_ADMIN_REQUEST".equals(type)) {
+                networkTeleport.request(connection, input);
+                return;
+            }
+            if ("TP_ADMIN_RESULT".equals(type)) {
+                networkTeleport.result(connection, input);
+                return;
+            }
             if ("VANISH_STATE".equals(type)) {
                 UUID playerUuid = UUID.fromString(input.readUTF());
                 boolean enabled = input.readBoolean();
@@ -181,15 +284,60 @@ public final class VelocityBootstrap {
                 refreshVanishTab();
                 return;
             }
-            if ("FRIEND_MESSAGE".equals(type)) {
+            if ("TAB_APPLY".equals(type)) {
+                UUID playerUuid = UUID.fromString(input.readUTF());
+                String nickname = input.readUTF();
+                String rankPrefix = input.readUTF();
+                String rankSuffix = input.readUTF();
+                Player player = connection.getPlayer();
+                if (!player.getUniqueId().equals(playerUuid)
+                    || player.getCurrentServer().filter(current -> current == connection).isEmpty()) return;
+                VelocityTabIntegration tab = tabIntegration;
+                VelocityNickProfiles profiles = nickProfiles;
+                if (input.available() > 0) {
+                    int titleWeight = input.readInt();
+                    String texture = input.readUTF();
+                    String signature = input.readUTF();
+                    if (!nickname.matches("[A-Za-z0-9_]{3,16}") || texture.length() > 8192
+                        || signature.length() > 2048 || connection.getServerInfo().getName().equals("login")) return;
+                    if (profiles != null) profiles.apply(player, nickname, texture, signature);
+                    if (tab != null) tab.forceSort(playerUuid, titleWeight);
+                } else if (profiles != null && profiles.hasNickname(playerUuid)) {
+                    return;
+                }
+                if (tab != null) tab.apply(playerUuid, nickname, rankPrefix, rankSuffix);
+                return;
+            }
+            if ("TAB_RESTORE".equals(type)) {
+                UUID playerUuid = UUID.fromString(input.readUTF());
+                Player player = connection.getPlayer();
+                if (!player.getUniqueId().equals(playerUuid)
+                    || player.getCurrentServer().filter(current -> current == connection).isEmpty()) return;
+                VelocityTabIntegration tab = tabIntegration;
+                if (tab != null) tab.restore(player);
+                VelocityNickProfiles profiles = nickProfiles;
+                if (profiles != null) profiles.restore(player);
+                return;
+            }
+            if ("TAB_FORCE_SORT".equals(type)) {
+                UUID playerUuid = UUID.fromString(input.readUTF());
+                int titleWeight = input.readInt();
+                Player player = connection.getPlayer();
+                if (!player.getUniqueId().equals(playerUuid)
+                    || player.getCurrentServer().filter(current -> current == connection).isEmpty()
+                    || nickProfiles != null && nickProfiles.hasNickname(playerUuid)) return;
+                VelocityTabIntegration tab = tabIntegration;
+                if (tab != null) tab.forceSort(playerUuid, titleWeight);
+                return;
+            }
+            if ("PARTY_JUMP".equals(type)||"FRIEND_MESSAGE".equals(type)||"FRIEND_JUMP".equals(type)) {
                 var player = connection.getPlayer();
                 String arguments = input.readUTF();
                 if (arguments.length() > 512 || arguments.chars().anyMatch(Character::isISOControl)
                     || player.getCurrentServer().filter(current -> current == connection).isEmpty()
                     || connection.getServerInfo().getName().equals("login")) return;
-                proxy.getCommandManager().executeAsync(player, "fmsg " + arguments).thenAccept(result -> {
-                    if (!result) player.sendMessage(Component.text("好友私信暂不可用。", net.kyori.adventure.text.format.NamedTextColor.GREEN));
-                });
+                if(type.equals("PARTY_JUMP"))jumpToPartyMember(player,arguments);
+                else forwardFriendMessage(player, arguments,type.equals("FRIEND_JUMP"));
                 return;
             }
             if ("CONNECT_LOBBY".equals(type)) {
@@ -205,12 +353,35 @@ public final class VelocityBootstrap {
                     ? input.readUTF()
                     : "&c全服喊话冷却中，请等待 &e{seconds} 秒";
                 if (rendered.isBlank() || rendered.length() > 4096) return;
-                if (!connection.getPlayer().hasPermission("cctsystem.shout")) return;
-                if (!acquireShoutCooldown(connection.getPlayer(), cooldownMessage)) return;
+                Player senderPlayer = connection.getPlayer();
+                if (!senderPlayer.hasPermission("cctsystem.shout")) return;
+                if (senderPlayer.getCurrentServer().orElse(null) != connection) return;
+                if (!acquireShoutCooldown(senderPlayer, cooldownMessage)) return;
                 ReloadingChatFilter currentFilter = chatFilter;
-                String filtered = currentFilter == null ? rendered : currentFilter.filter(rendered);
-                Component component = LEGACY.deserialize(filtered);
-                proxy.getAllPlayers().forEach(player -> player.sendMessage(component));
+                boolean allowMentionAll = senderPlayer.hasPermission("cctsystem.admin")
+                    || senderPlayer.hasPermission("cctsystem.mention.all");
+                int[] senderColor = allowMentionAll
+                    ? networkMentions.colorOf(senderPlayer.getUniqueId())
+                    : new int[]{
+                        cn.cctstudio.cctsystem.bridge.NetworkMention.DEFAULT_START_RGB,
+                        cn.cctstudio.cctsystem.bridge.NetworkMention.DEFAULT_END_RGB
+                    };
+                var shout = VelocityShout.render(input, rendered,
+                    currentFilter == null ? java.util.function.UnaryOperator.identity() : currentFilter::filter,
+                    rendered.indexOf('@') >= 0 ? networkMentions.publicProfiles() : Map.of(),
+                    allowMentionAll,
+                    senderColor[0],
+                    senderColor[1]);
+                proxy.getAllPlayers().forEach(player -> player.sendMessage(shout.component()));
+                if (shout.mentionedAll()) {
+                    networkMentions.notifyAllOnline(senderPlayer.getUniqueId(), shout.sender());
+                } else {
+                    for (var target : shout.targets()) {
+                        if (!target.uuid().equals(senderPlayer.getUniqueId())) {
+                            networkMentions.notify(target, shout.sender());
+                        }
+                    }
+                }
                 return;
             }
             if ("SECURITY_ALERT_V1".equals(type)) {
@@ -277,6 +448,8 @@ public final class VelocityBootstrap {
 
     @Subscribe
     public void onPlayerLogin(PostLoginEvent event) {
+        VelocityNickProfiles profiles = nickProfiles;
+        if (profiles != null) profiles.attach(event.getPlayer());
         CctRuntime existing = runtime;
         if (existing == null) {
             return;
@@ -290,6 +463,165 @@ public final class VelocityBootstrap {
             return null;
         }));
         refreshVanishTab();
+    }
+
+    private final java.util.concurrent.ConcurrentMap<UUID,Player> socialSessions=new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void friendStatus(Player player,boolean joined){
+        partyNotice(player,(joined?"@partyOn|":"@partyOff|")+player.getUsername());
+        var current=runtime;
+        UUID id=player.getUniqueId();
+        if(current==null||vanished.contains(id)||nickProfiles!=null&&nickProfiles.hasNickname(id))return;
+        current.executors().blocking().execute(()->{
+            try(var c=current.providers().find(DatabaseProvider.KEY).orElseThrow().connection();
+                var st=c.prepareStatement("""
+                    INSERT INTO cct_social_inbox(uid,message,expires)
+                    SELECT o.uid,?,UTC_TIMESTAMP()+INTERVAL 10 SECOND
+                    FROM cct_friends f JOIN cct_presence o ON o.uid=IF(f.a=?,f.b,f.a)
+                    WHERE f.state='friends' AND (f.a=? OR f.b=?)
+                    AND o.node<>'login' AND o.updated>UTC_TIMESTAMP()-INTERVAL 30 SECOND
+                    AND NOT EXISTS(SELECT 1 FROM cct_social_preferences v WHERE v.setting_value=1
+                      AND ((v.uid=? AND v.setting_id=3) OR (v.uid=o.uid AND v.setting_id=101)))
+                    AND NOT EXISTS(SELECT 1 FROM cct_nickname_profiles n WHERE n.player_uuid=UUID_TO_BIN(?) AND n.enabled=1)
+                    """)){
+                st.setString(1,(joined?"@online|":"@offline|")+player.getUsername());
+                for(int i=2;i<=6;i++)st.setString(i,id.toString());
+                st.executeUpdate();
+            }catch(java.sql.SQLException error){logger.warn("Friend presence notification failed",error);}
+        });
+    }
+
+    private final PartyLifecycle parties=new PartyLifecycle();
+
+    private static String playingServer(Player player){
+        if(!player.isActive())return "";
+        return player.getCurrentServer().map(sc->sc.getServerInfo().getName())
+            .filter(name->!name.equalsIgnoreCase("login")).orElse("");
+    }
+
+    private void sweepParties(){
+        var current=runtime;
+        if(current==null)return;
+        try(var c=current.providers().find(DatabaseProvider.KEY).orElseThrow().connection()){
+            parties.sweep(c,id->proxy.getPlayer(id).map(p->!playingServer(p).isEmpty()).orElse(false),
+                TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()));
+        }catch(Exception ex){logger.warn("Party cleanup failed",ex);}
+    }
+
+    private void followParty(Player captain,String destination){
+        var current=runtime;
+        if(current==null || vanished.contains(captain.getUniqueId()))return;
+        current.executors().blocking().execute(()->{
+            try(var c=current.providers().find(DatabaseProvider.KEY).orElseThrow().connection()){
+                var followers=PartyLifecycle.followers(c,captain.getUniqueId());
+                if(!playingServer(captain).equals(destination))return;
+                proxy.getServer(destination).ifPresent(target->{
+                    for(UUID id:followers)proxy.getPlayer(id).ifPresent(member->{
+                        String from=playingServer(member);
+                        if(from.isEmpty()||from.equals(destination))return;
+                        member.createConnectionRequest(target).connect().whenComplete((result,error)->{
+                            if(error==null&&result.isSuccessful())return;
+                            if(member.isActive()&&!playingServer(member).equals(destination))
+                                member.sendMessage(LEGACY.deserialize("&9派对 > &c未能跟随队长切换服务器，请稍后重试。"));
+                        });
+                    });
+                });
+            }catch(Exception error){logger.warn("Party follow failed",error);}
+        });
+    }
+
+    private void jumpToPartyMember(Player sender,String name) {
+        var current=runtime;
+        var peer=proxy.getPlayer(name).orElse(null);
+        if(current==null||peer==null||sender==peer){sender.sendMessage(LEGACY.deserialize("&c无法前往该队员所在子服。"));return;}
+        current.executors().blocking().execute(()->{
+            try(var c=current.providers().find(DatabaseProvider.KEY).orElseThrow().connection()){
+                if(!PartyLifecycle.canJump(c,sender.getUniqueId(),peer.getUniqueId())||vanished.contains(peer.getUniqueId())
+                    || nickProfiles!=null&&nickProfiles.hasNickname(peer.getUniqueId()) || playingServer(peer).isEmpty()
+                    || playingServer(sender).isEmpty()){
+                    sender.sendMessage(LEGACY.deserialize("&c无法前往该队员所在子服。"));return;
+                }
+                proxy.getServer(playingServer(peer)).ifPresent(server->sender.createConnectionRequest(server).fireAndForget());
+            }catch(Exception error){logger.warn("Party jump failed",error);}
+        });
+    }
+
+    private void partyNotice(Player player,String notice) {
+        var current=runtime;
+        UUID id=player.getUniqueId();
+        if(current==null || vanished.contains(id)
+            || nickProfiles!=null && nickProfiles.hasNickname(id))return;
+        current.executors().blocking().execute(()->{
+            try(var c=current.providers().find(DatabaseProvider.KEY).orElseThrow().connection();
+                var st=c.prepareStatement("""
+                    INSERT INTO cct_social_inbox(uid,gid,message,expires)
+                    SELECT peer.uid,peer.gid,?,UTC_TIMESTAMP()+INTERVAL 10 SECOND
+                    FROM cct_members actor JOIN cct_members peer ON peer.gid=actor.gid AND peer.uid<>actor.uid
+                    JOIN cct_presence o ON o.uid=peer.uid AND o.node<>'login' AND o.updated>UTC_TIMESTAMP()-INTERVAL 30 SECOND
+                    WHERE actor.uid=? AND actor.kind='party' AND actor.role<>'pending' AND peer.role<>'pending'
+                    AND NOT EXISTS(SELECT 1 FROM cct_social_preferences v WHERE v.uid=actor.uid AND v.setting_id=3 AND v.setting_value=1)
+                    AND NOT EXISTS(SELECT 1 FROM cct_nickname_profiles n WHERE n.player_uuid=UUID_TO_BIN(actor.uid) AND n.enabled=1)
+                    """)){
+                st.setString(1,notice);
+                st.setString(2,id.toString());
+                st.executeUpdate();
+            }catch(java.sql.SQLException error){logger.warn("Party travel notification failed",error);}
+        });
+    }
+
+    @Subscribe
+    public void guildWelcome(com.velocitypowered.api.event.player.ServerPostConnectEvent event) {
+        var player = event.getPlayer();
+        var current = runtime;
+        var previous = event.getPreviousServer();
+        String destination=player.getCurrentServer().map(sc->sc.getServerInfo().getName()).orElse("login");
+        if(current==null || destination.equalsIgnoreCase("login"))return;
+        if(previous!=null && !previous.getServerInfo().getName().equalsIgnoreCase("login")){
+            followParty(player,destination);
+            String from=previous.getServerInfo().getName();
+            if(!from.equalsIgnoreCase(destination))partyNotice(player,"@travel|"+player.getUsername()+"|"+from+"|"+destination);
+            return;
+        }
+        if(socialSessions.put(player.getUniqueId(),player)==player)return;
+        proxy.getScheduler().buildTask(this,()->{
+            if(player.isActive()&&socialSessions.get(player.getUniqueId())==player)friendStatus(player,true);
+        }).delay(2,java.util.concurrent.TimeUnit.SECONDS).schedule();
+        current.executors().blocking().execute(() -> {
+            try (var connection = current.providers().find(DatabaseProvider.KEY).orElseThrow().connection();
+                 var statement = connection.prepareStatement("""
+                     SELECT g.name,g.motd1,g.motd2,g.motd3 FROM cct_groups g JOIN cct_members m ON g.id=m.gid
+                     WHERE m.uid=? AND m.kind='guild' AND m.role<>'pending'
+                     """)) {
+                statement.setString(1, player.getUniqueId().toString());
+                try (var rows = statement.executeQuery()) {
+                    if (!rows.next()) return;
+                    var banner = Component.text().append(LEGACY.deserialize("&2&m---------------------------------------------"))
+                        .appendNewline().append(LEGACY.deserialize("&a公会公告  &6" + rows.getString(1)));
+                    boolean visible = false;
+                    for (int i = 2; i <= 4; i++) {
+                        String line = rows.getString(i);
+                        if (line.isBlank()) continue;
+                        visible = true;
+                        banner.appendNewline().append(LEGACY.deserialize("&f" + line));
+                    }
+                    if (visible && player.isActive()) player.sendMessage(banner.appendNewline()
+                        .append(LEGACY.deserialize("&2&m---------------------------------------------")).build());
+                }
+            } catch (Exception error) {
+                logger.warn("Unable to read guild welcome", error);
+            }
+        });
+    }
+
+    @Subscribe
+    public void onPlayerDisconnect(DisconnectEvent event) {
+        UUID uuid = event.getPlayer().getUniqueId();
+        if(socialSessions.remove(uuid,event.getPlayer()))friendStatus(event.getPlayer(),false);
+        networkMentions.forget(uuid);
+        VelocityNickProfiles profiles = nickProfiles;
+        if (profiles != null) profiles.forget(uuid);
+        VelocityTabIntegration tab = tabIntegration;
+        if (tab != null) tab.forget(uuid);
     }
 
     @Subscribe

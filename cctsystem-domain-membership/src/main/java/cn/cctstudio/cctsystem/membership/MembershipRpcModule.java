@@ -47,13 +47,23 @@ public final class MembershipRpcModule implements CctModule {
     public CompletableFuture<Void> start(ModuleContext context) {
         BridgeRpcRouter router = context.providers().find(BridgeProvider.KEY).orElseThrow();
         MembershipService service = context.providers().find(MembershipServiceProvider.KEY).orElseThrow();
-        registerHandlers(router, service);
+        registerHandlers(router, service, context.config().membership().tiers());
         return CompletableFuture.completedFuture(null);
     }
 
     static void registerHandlers(BridgeRpcRouter router, MembershipService service) {
+        registerHandlers(router,service,java.util.List.of());
+    }
+
+    private static void policy(JsonNode tier, java.util.List<cn.cctstudio.cctsystem.core.config.MembershipTierConfig> rules) {
+        if (tier instanceof ObjectNode node) rules.stream().filter(r->r.key().equals(node.path("key").asText())).findFirst()
+            .ifPresent(r->node.put("bindingRequired",r.bindingRequired().booleanValue()).put("allowTemporary",r.allowTemporary()));
+    }
+
+    static void registerHandlers(BridgeRpcRouter router, MembershipService service,
+            java.util.List<cn.cctstudio.cctsystem.core.config.MembershipTierConfig> rules) {
         router.register(CATALOG_OPERATION, ignored -> mapErrors(
-            service.catalog().thenApply(MembershipRpcModule::catalogJson)
+            service.catalog().thenApply(tiers -> { var data=catalogJson(tiers); data.forEach(t -> policy(t,rules)); return data; })
         ));
         router.register(SUMMARY_OPERATION, payload -> mapErrors(
             service.summary(requireUuid(payload)).thenApply(MembershipRpcModule::summaryJson)
@@ -61,11 +71,15 @@ public final class MembershipRpcModule implements CctModule {
         router.register(MENU_OPERATION, payload -> mapErrors(
             service.menu(requireUuid(payload),payload.path("discountCode").asText(null)).thenApply(snapshot -> {
                 ObjectNode result=menuJson(snapshot);
+                result.path("tiers").forEach(item -> {
+                    policy(item.path("tier"),rules);
+                    policy(item.path("quote").path("tier"),rules);
+                });
                 result.put("discountCodeHandled",!payload.path("discountCode").asText("").isBlank());
                 return result;
             })
         ));
-        router.register(QUOTE_OPERATION, payload -> mapErrors(quote(payload, service)));
+        router.register(QUOTE_OPERATION, payload -> mapErrors(quote(payload, service).thenApply(q -> { policy(q.path("tier"),rules); return q; })));
         router.registerCall(PURCHASE_OPERATION, call -> mapErrors(purchase(call, service)));
         router.register(ADMIN_OPERATION, payload -> mapErrors(
             service.admin(adminRequest(payload)).thenApply(MembershipRpcModule::summaryJson)
@@ -107,7 +121,8 @@ public final class MembershipRpcModule implements CctModule {
             payload.path("months").asInt(0),
             requireMode(payload),
             call.idempotencyKey(),
-            requireText(payload, "origin", 32), payload.path("discountCode").asText(null)
+            requireText(payload, "origin", 32), payload.path("discountCode").asText(null),
+            payload.hasNonNull("confirmedPrice")?payload.path("confirmedPrice").asInt(-1):null
         )).thenApply(MembershipRpcModule::resultJson);
     }
 

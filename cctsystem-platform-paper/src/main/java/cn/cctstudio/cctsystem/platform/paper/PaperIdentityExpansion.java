@@ -38,6 +38,9 @@ final class PaperIdentityExpansion extends PlaceholderExpansion {
 
     @Override
     public String onRequest(OfflinePlayer offlinePlayer, @NotNull String parameters) {
+        String key=parameters.toLowerCase(java.util.Locale.ROOT);
+        if(key.matches("guild_top_([1-9]|10)"))return CommunityMenus.leaderboard(Integer.parseInt(key.substring(10)));
+        if(key.equals("temporary_points")||key.equals("temp_points"))return offlinePlayer==null?"0":CommunityMenus.temporary.getOrDefault(offlinePlayer.getUniqueId(),"0");
         if (!(offlinePlayer instanceof Player player)) return "";
         return switch (parameters.toLowerCase(java.util.Locale.ROOT)) {
             case "name" -> nicknames.displayName(player);
@@ -46,9 +49,14 @@ final class PaperIdentityExpansion extends PlaceholderExpansion {
                 nicknames.identityLegacy(player), player.getWorld().getName(), serverId
             );
             case "prefix" -> nicknames.prefixLegacy(player);
+            case "tab_prefix" -> TabAffixFormatting.tabPrefix(nicknames.prefixLegacy(player));
             case "suffix" -> nicknames.suffixLegacy(player);
             case "rank" -> nicknames.displayRank(player);
             case "anonymous" -> Boolean.toString(nicknames.anonymous(player));
+            case "world_time" -> WorldHudFormatting.formatWorldTime(player.getWorld().getTime());
+            case "world_period" -> WorldHudFormatting.formatWorldPeriod(player.getWorld().getTime());
+            case "world_time_hud" -> WorldHudFormatting.formatWorldTimeHud(player.getWorld().getTime());
+            case "world_weather" -> WorldHudFormatting.formatWorldWeather(player.getWorld());
             default -> null;
         };
     }

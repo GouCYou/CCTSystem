@@ -39,8 +39,20 @@ items:
 
 settings:
   max-name-changes-per-day: 6
-  name-prefixes: [Sky, Nova, Pixel, Craft, Frost, Lunar, Echo, River]
-  name-suffixes: [Fox, Wolf, Star, Cloud, Stone, Leaf, Spark, Knight]
+  # ID 词根参考 NameMC 的公开名称列表，按前后缀与数字重新组合。
+  name-prefixes:
+    [Sky, Nova, Pixel, Craft, Frost, Lunar, Echo, River, Nether, Sleepy,
+     Jolly, Night, Ginger, Sun, Cinna, Crumble, Glad, Cloud, Mist, Maple,
+     Mint, Peach, Olive, Silver]
+  name-suffixes:
+    [Fox, Wolf, Star, Cloud, Stone, Leaf, Spark, Knight, Blaze, Cat,
+     Cookie, Bread, Noodle, Goose, Panda, Bug, Moon, Comet, Creek, Fern,
+     Feather, Glow, Grove, Finch]
   rank-options: [default, vip, vipp, mvp, mvpp]
-  # RANDOM 会从这里选皮肤；REAL、Steve、Alex 是书本中的独立选项。
-  random-skins: [Notch, jeb_, Dinnerbone, Steve, Alex]
+  # NameMC 热门皮肤中的玩家档案，已核验 Mojang 签名和材质。
+  random-skins:
+    [XhereX, HOBEKC, overfeed, kanthall, pvow, Lastress, Real_Stick, javontex8,
+     Cept, Gothiz, upstm, etherally, Kokos_yaa, xChomiczek_, zypern, nooding,
+     fubuni, Contribute, bakaee, beaautyy, cuthv, Infives_, Wreeperr, corxium,
+     geia, Mazielx, ixxchy, Snatch, gshocker, Martinuys, hachmi, MazYeat,
+     SL4SH_MC, swadly, beatrix, hzynte2, Cafeina]

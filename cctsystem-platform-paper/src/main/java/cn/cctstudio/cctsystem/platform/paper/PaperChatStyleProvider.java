@@ -4,6 +4,8 @@ import cn.cctstudio.cctsystem.core.logging.CctLogger;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.util.Comparator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -13,6 +15,17 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 /** Mirrors the source server's installed chat format for cross-server shouts. */
 final class PaperChatStyleProvider {
+    private static final String MENTION_START = "\uE000";
+    private static final String MENTION_END = "\uE001";
+    private static final String MESSAGE_START = "\uE002";
+    private static final String MESSAGE_END = "\uE003";
+    private static final Pattern MARKERS = Pattern.compile("[\uE000-\uE003]");
+    private static final Pattern MESSAGE_TOKEN = Pattern.compile("\\{message}|<message>");
+    private static final Pattern MENTION_FORMAT = Pattern.compile(
+        "<hover:show_text:'[^']*'><click:suggest_command:'@%cctsystem_name% '>"
+            + "(%cctsystem_identity(?:_no_world)?%)</click></hover>"
+    );
+
     private final JavaPlugin plugin;
     private final PaperMessages messages;
     private final PaperLuckPermsTitles titles;
@@ -39,14 +52,15 @@ final class PaperChatStyleProvider {
         this.placeholderMethod = placeholderMethod();
     }
 
-    String format(Player player, String rawMessage) {
+    Shout format(Player player, String rawMessage) {
         String body;
+        String message = MESSAGE_START + cleanMessage(rawMessage) + MESSAGE_END;
         if (enabled("CMI")) {
-            body = cmi(player, rawMessage);
+            body = cmi(player, message);
         } else if (enabled("ChatFormatter")) {
-            body = chatFormatter(player, rawMessage);
+            body = chatFormatter(player, message);
         } else {
-            body = defaultFormat(player, rawMessage);
+            body = defaultFormat(player, message);
         }
         if (isDuelServer()) body = removeDuelLobbyTag(body);
         String serverName = messages.raw("chat.servers." + serverId, serverId);
@@ -54,7 +68,10 @@ final class PaperChatStyleProvider {
             "chat.shout-prefix", "&f[&6喊话&f] &f[&b{server}&f] "
         )
             .replace("{server}", serverName);
-        return spaceBracketGroups(shoutPrefix + body.stripLeading());
+        String rendered = spaceBracketGroups(shoutPrefix + body.stripLeading());
+        return new Shout(withoutMarkers(rendered), markerOffset(rendered, MENTION_START),
+            markerOffset(rendered, MENTION_END), nicknames.displayName(player),
+            markerOffset(rendered, MESSAGE_START), markerOffset(rendered, MESSAGE_END));
     }
 
     private String cmi(Player player, String message) {
@@ -96,6 +113,7 @@ final class PaperChatStyleProvider {
         String rank = nicknames.displayRank(player);
         String format = yaml.getString("format." + rank,
             yaml.getString("defaultFormat", "%vault_prefix%{displayname}%vault_suffix% &7: &r{message}"));
+        format = markMention(format);
         String prefix = prefix(player);
         String suffix = suffix(player);
         format = format
@@ -109,11 +127,11 @@ final class PaperChatStyleProvider {
 
     private String defaultFormat(Player player, String message) {
         return prefix(player) + nicknames.displayName(player) + suffix(player)
-            + "&7: &r" + cleanMessage(message);
+            + "&7: &r" + message;
     }
 
     private String replaceChatTokens(Player player, String format, String message) {
-        return format
+        String template = format
             .replace("{prefix}", prefix(player))
             .replace("{displayName}", nicknames.displayName(player))
             .replace("{displayname}", nicknames.displayName(player))
@@ -125,9 +143,8 @@ final class PaperChatStyleProvider {
             .replace("{world}", player.getWorld().getName())
             .replace("{shout}", "")
             .replace("{shoutcolor}", "")
-            .replace("{nicknameprefix}", "")
-            .replace("{message}", cleanMessage(message))
-            .replace("<message>", cleanMessage(message));
+            .replace("{nicknameprefix}", "");
+        return MESSAGE_TOKEN.matcher(template).replaceAll(Matcher.quoteReplacement(message));
     }
 
     private String prefix(Player player) {
@@ -139,11 +156,7 @@ final class PaperChatStyleProvider {
     }
 
     private String suffix(Player player) {
-        String value = nicknames.profile(player).isPresent()
-            ? titles.suffixLegacy(nicknames.displayRank(player))
-            : titles.suffixLegacy(player);
-        value = value.stripLeading();
-        return visible(value) ? " " + value : "";
+        return "";
     }
 
     private static boolean visible(String value) {
@@ -202,10 +215,26 @@ final class PaperChatStyleProvider {
     }
 
     private static String cleanMessage(String message) {
-        return message.replace('§', ' ')
+        return withoutMarkers(message).replace('§', ' ')
             .replaceAll("(?i)&[0-9A-FK-ORX]", "")
             .strip();
     }
+
+    static String markMention(String format) {
+        return MENTION_FORMAT.matcher(format).replaceFirst(MENTION_START + "$1" + MENTION_END);
+    }
+
+    private static String withoutMarkers(String text) {
+        return MARKERS.matcher(text).replaceAll("");
+    }
+
+    private static int markerOffset(String text, String marker) {
+        int index = text.indexOf(marker);
+        return index < 0 ? 0 : withoutMarkers(text.substring(0, index)).length();
+    }
+
+    record Shout(String legacy, int identityStart, int identityEnd, String sender,
+                 int messageStart, int messageEnd) {}
 
     private static int number(String value) {
         try {

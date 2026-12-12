@@ -4,7 +4,9 @@ import cn.cctstudio.cctsystem.core.concurrent.PlatformTaskExecutor;
 import cn.cctstudio.cctsystem.core.logging.CctLogger;
 import cn.cctstudio.cctsystem.core.provider.ProviderRegistry;
 import cn.cctstudio.cctsystem.storage.mysql.DatabaseAccess;
+import com.destroystokyo.paper.profile.ProfileProperty;
 import cn.cctstudio.cctsystem.storage.mysql.DatabaseProvider;
+import io.papermc.paper.event.player.AsyncChatEvent;
 import java.nio.ByteBuffer;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -25,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 import net.kyori.adventure.inventory.Book;
 import net.kyori.adventure.text.Component;
@@ -33,11 +36,13 @@ import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -45,6 +50,8 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 /** CCT-owned nickname state with the written-book flow used by Hypixel. */
 final class PaperNicknameService implements Listener {
+    private static final long INPUT_TIMEOUT_TICKS = 1200L;
+    private static final Pattern VALID_SKIN_ACCOUNT = Pattern.compile("^[A-Za-z0-9_]{1,16}$");
     private static final Pattern VALID_NAME = Pattern.compile("^[A-Za-z0-9_]{3,16}$");
     private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacyAmpersand();
     private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
@@ -57,13 +64,14 @@ final class PaperNicknameService implements Listener {
     private final PaperMessages messages;
     private final PaperLuckPermsTitles titles;
     private final String serverId;
-    private final PaperDisguiseProvider disguiseProvider;
+    private final PaperNicknameProfiles profiles;
     private final PaperTabIntegration tabIntegration;
     private PaperTitleService titleService;
     private final Map<UUID, NickProfile> active = new ConcurrentHashMap<>();
     private final Map<UUID, NickProfile> pendingLogin = new ConcurrentHashMap<>();
     private final Map<UUID, String> realNames = new ConcurrentHashMap<>();
     private final Map<UUID, NickDraft> drafts = new ConcurrentHashMap<>();
+    private final Map<UUID, ChatInput> chatInputs = new ConcurrentHashMap<>();
     private final Map<UUID, NickStep> steps = new ConcurrentHashMap<>();
     private final Map<UUID, CompletableFuture<?>> writes = new ConcurrentHashMap<>();
 
@@ -86,14 +94,11 @@ final class PaperNicknameService implements Listener {
         this.messages = messages;
         this.titles = titles;
         this.serverId = serverId;
-        this.disguiseProvider = new PaperDisguiseProvider(plugin, logger);
+        this.profiles = new PaperNicknameProfiles();
         this.tabIntegration = new PaperTabIntegration(plugin, logger);
         for (Player player : plugin.getServer().getOnlinePlayers()) {
             realNames.put(player.getUniqueId(), player.getName());
             preload(player, 20L);
-        }
-        if (showsHealth()) {
-            plugin.getServer().getScheduler().runTaskTimer(plugin, this::refreshDisguiseNames, 20L, 20L);
         }
     }
 
@@ -102,6 +107,7 @@ final class PaperNicknameService implements Listener {
             player.sendMessage(messages.component("commands.no-permission"));
             return;
         }
+        chatInputs.remove(player.getUniqueId());
         if (arguments.length == 0) {
             openIntroduction(player);
             return;
@@ -109,9 +115,14 @@ final class PaperNicknameService implements Listener {
         String action = arguments[0].toLowerCase(Locale.ROOT);
         switch (action) {
             case "setup" -> startSetup(player);
+            case "edit-name" -> edit(player, NickStep.NAME);
+            case "edit-skin" -> edit(player, NickStep.SKIN);
+            case "input-name" -> beginInput(player, InputKind.NAME);
+            case "input-skin" -> beginInput(player, InputKind.SKIN);
             case "random" -> applyRandom(player);
             case "rank" -> selectRank(player, arguments);
             case "skin" -> selectSkin(player, arguments);
+            case "name" -> selectName(player, arguments);
             case "reroll" -> reroll(player);
             case "apply" -> applyDraft(player, drafts.computeIfAbsent(
                 player.getUniqueId(), ignored -> newDraft(player)
@@ -131,6 +142,7 @@ final class PaperNicknameService implements Listener {
             player.sendMessage(messages.component("commands.no-permission"));
             return;
         }
+        chatInputs.remove(player.getUniqueId());
         if (writes.containsKey(player.getUniqueId())) {
             player.sendActionBar(messages.component("nickname.processing"));
             return;
@@ -202,6 +214,7 @@ final class PaperNicknameService implements Listener {
 
     String commandTarget(String value) {
         if (value == null || value.isBlank()) return value;
+        if (realNames.values().stream().anyMatch(name -> name.equalsIgnoreCase(value))) return value;
         for (Map.Entry<UUID, NickProfile> entry : active.entrySet()) {
             if (!entry.getValue().nickname().equalsIgnoreCase(value)) continue;
             String realName = realNames.get(entry.getKey());
@@ -209,6 +222,8 @@ final class PaperNicknameService implements Listener {
         }
         return value;
     }
+
+    String memberRank(UUID id) { return titles.memberRank(id); }
 
     String prefixLegacy(Player player) {
         NickProfile profile = active.get(player.getUniqueId());
@@ -227,7 +242,7 @@ final class PaperNicknameService implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPreLogin(AsyncPlayerPreLoginEvent event) {
         DatabaseAccess database = database();
-        if (database == null) return;
+        if (database == null || isLoginServer() || event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) return;
         try {
             load(database, event.getUniqueId()).ifPresent(profile ->
                 pendingLogin.put(event.getUniqueId(), profile)
@@ -241,13 +256,16 @@ final class PaperNicknameService implements Listener {
     public void onJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
         realNames.put(player.getUniqueId(), player.getName());
+        if (isLoginServer()) return;
         NickProfile profile = pendingLogin.remove(player.getUniqueId());
         if (profile == null) {
             preload(player, 10L);
             return;
         }
         active.put(player.getUniqueId(), profile);
-        applyVisuals(player, profile);
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline() && active.get(player.getUniqueId()) == profile) applyVisuals(player, profile);
+        }, 5L);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -257,13 +275,30 @@ final class PaperNicknameService implements Listener {
         realNames.remove(event.getPlayer().getUniqueId());
         drafts.remove(event.getPlayer().getUniqueId());
         steps.remove(event.getPlayer().getUniqueId());
+        chatInputs.remove(event.getPlayer().getUniqueId());
+        profiles.forget(event.getPlayer());
     }
 
     private void openIntroduction(Player player) {
         Component page = messages.component("nickname.book.intro")
             .append(Component.text("\n\n"))
             .append(button(messages.raw("nickname.book.start"), "/nick setup"));
+        if (anonymous(player)) {
+            page = page.append(Component.newline())
+                .append(button(messages.raw("nickname.book.edit-name"), "/nick edit-name"))
+                .append(Component.newline())
+                .append(button(messages.raw("nickname.book.edit-skin"), "/nick edit-skin"))
+                .append(Component.newline())
+                .append(button(messages.raw("nickname.book.turn-off"), "/unnick"));
+        }
         openBook(player, page);
+    }
+
+    private void edit(Player player, NickStep step) {
+        NickDraft draft = drafts.computeIfAbsent(player.getUniqueId(), ignored -> newDraft(player));
+        steps.put(player.getUniqueId(), step);
+        if (step == NickStep.SKIN) openSkinBook(player);
+        else openNameBook(player, draft);
     }
 
     private void startSetup(Player player) {
@@ -309,7 +344,9 @@ final class PaperNicknameService implements Listener {
             .append(Component.newline())
             .append(button(messages.raw("nickname.book.skin-alex"), "/nick skin ALEX"))
             .append(Component.newline())
-            .append(button(messages.raw("nickname.book.skin-random"), "/nick skin RANDOM"));
+            .append(button(messages.raw("nickname.book.skin-random"), "/nick skin RANDOM"))
+            .append(Component.newline())
+            .append(button(messages.raw("nickname.book.skin-custom"), "/nick input-skin"));
         openBook(player, page);
     }
 
@@ -318,29 +355,28 @@ final class PaperNicknameService implements Listener {
             player.sendMessage(messages.component("nickname.invalid-skin"));
             return;
         }
-        String requested = arguments[1].toUpperCase(Locale.ROOT);
-        String skin = switch (requested) {
-            case "REAL" -> player.getName();
-            case "RESET", "STEVE" -> "Steve";
+        NickDraft current = drafts.computeIfAbsent(player.getUniqueId(), ignored -> newDraft(player));
+        String skin = switch (arguments[1].toUpperCase(Locale.ROOT)) {
+            case "REAL", "RESET" -> PaperNicknameProfiles.REAL;
+            case "STEVE" -> "Steve";
             case "ALEX" -> "Alex";
-            case "RANDOM" -> pick(settings().randomSkins());
-            default -> null;
+            case "RANDOM" -> randomSkin(current.skinName());
+            default -> VALID_SKIN_ACCOUNT.matcher(arguments[1]).matches() ? arguments[1] : null;
         };
         if (skin == null) {
             player.sendMessage(messages.component("nickname.invalid-skin"));
             return;
         }
-        NickDraft draft = drafts.computeIfAbsent(player.getUniqueId(), ignored -> newDraft(player))
-            .withSkin(skin);
+        selectSkin(player, current, skin);
+    }
+
+    private void selectSkin(Player player, NickDraft current, String skin) {
+        NickDraft draft = current.withSkin(skin);
         drafts.put(player.getUniqueId(), draft);
-        if (steps.get(player.getUniqueId()) == NickStep.SKIN) {
-            steps.put(player.getUniqueId(), NickStep.NAME);
-            openNameBook(player, draft);
-        } else if (active.containsKey(player.getUniqueId())) {
-            applyDraft(player, draft);
+        if (steps.get(player.getUniqueId()) == NickStep.SKIN || !anonymous(player)) {
+            edit(player, NickStep.NAME);
         } else {
-            steps.put(player.getUniqueId(), NickStep.NAME);
-            openNameBook(player, draft);
+            applyDraft(player, draft);
         }
     }
 
@@ -348,18 +384,134 @@ final class PaperNicknameService implements Listener {
         Component page = messages.component("nickname.book.choose-name")
             .append(Component.text("\n\n"))
             .append(Component.text(draft.nickname(), NamedTextColor.AQUA).decorate(TextDecoration.BOLD))
-            .append(Component.text("\n\n"))
+            .append(Component.newline())
+            .append(messages.component("nickname.book.chosen-skin", Map.of("skin",
+                PaperNicknameProfiles.REAL.equals(draft.skinName())
+                    ? messages.raw("nickname.book.original-skin") : PaperNicknameProfiles.label(draft.skinName()))))
+            .append(Component.newline())
             .append(button(messages.raw("nickname.book.use-name"), "/nick apply"))
             .append(Component.newline())
             .append(button(messages.raw("nickname.book.reroll"), "/nick reroll"))
             .append(Component.newline())
-            .append(button(messages.raw("nickname.book.reuse"), "/nick reuse"));
+            .append(button(messages.raw("nickname.book.reuse"), "/nick reuse"))
+            .append(Component.newline())
+            .append(button(messages.raw("nickname.book.name-custom"), "/nick input-name"))
+            .append(Component.newline())
+            .append(button(messages.raw("nickname.book.edit-skin"), "/nick edit-skin"));
         openBook(player, page);
     }
 
-    private void reroll(Player player) {
+    private void beginInput(Player player, InputKind kind) {
+        UUID uuid = player.getUniqueId();
+        if (writes.containsKey(uuid)) {
+            player.sendMessage(messages.component("nickname.processing"));
+            return;
+        }
+        drafts.computeIfAbsent(uuid, ignored -> newDraft(player));
+        steps.put(uuid, kind == InputKind.NAME ? NickStep.NAME : NickStep.SKIN);
+        ChatInput request = new ChatInput(kind, new AtomicBoolean());
+        chatInputs.put(uuid, request);
+        player.sendMessage(messages.component(kind == InputKind.NAME
+            ? "nickname.input.name" : "nickname.input.skin"));
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (chatInputs.remove(uuid, request) && player.isOnline()) {
+                player.sendMessage(messages.component("nickname.input.expired"));
+            }
+        }, INPUT_TIMEOUT_TICKS);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onInput(AsyncChatEvent event) {
+        if (acceptInput(event.getPlayer(), PlainTextComponentSerializer.plainText().serialize(event.originalMessage()))) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    @SuppressWarnings("deprecation")
+    public void onLegacyInput(AsyncPlayerChatEvent event) {
+        if (acceptInput(event.getPlayer(), event.getMessage())) event.setCancelled(true);
+    }
+
+    private boolean acceptInput(Player player, String text) {
+        ChatInput request = chatInputs.get(player.getUniqueId());
+        if (request == null) return false;
+        if (request.processing().compareAndSet(false, true)) {
+            plugin.getServer().getScheduler().runTask(plugin, () -> completeInput(player, request, text.strip()));
+        }
+        return true;
+    }
+
+    private void completeInput(Player player, ChatInput request, String value) {
+        UUID uuid = player.getUniqueId();
+        if (chatInputs.get(uuid) != request || !player.isOnline()) return;
+        if (!player.hasPermission("cctsystem.nick")) {
+            chatInputs.remove(uuid, request);
+            player.sendMessage(messages.component("commands.no-permission"));
+            return;
+        }
+        if (value.equals("取消") || value.equalsIgnoreCase("cancel")) {
+            chatInputs.remove(uuid, request);
+            player.sendMessage(messages.component("nickname.input.cancelled"));
+            edit(player, request.kind() == InputKind.NAME ? NickStep.NAME : NickStep.SKIN);
+            return;
+        }
+        if (request.kind() == InputKind.NAME) {
+            if (!VALID_NAME.matcher(value).matches()) {
+                rejectInput(player, request, "nickname.invalid-name");
+                return;
+            }
+            chatInputs.remove(uuid, request);
+            selectName(player, new String[]{"name", value});
+            return;
+        }
+        if (!VALID_SKIN_ACCOUNT.matcher(value).matches()) {
+            rejectInput(player, request, "nickname.input.invalid-skin");
+            return;
+        }
+        player.sendMessage(messages.component("nickname.input.checking-skin"));
+        profiles.resolve(player, value).whenComplete((texture, failure) -> main(() -> {
+            if (chatInputs.get(uuid) != request || !player.isOnline()) return;
+            if (failure != null) {
+                rejectInput(player, request, "nickname.skin-unavailable");
+                return;
+            }
+            chatInputs.remove(uuid, request);
+            selectSkin(player, drafts.get(uuid), value);
+        }));
+    }
+
+    private void rejectInput(Player player, ChatInput request, String key) {
+        player.sendMessage(messages.component(key));
+        request.processing().set(false);
+    }
+
+    private void selectName(Player player, String[] arguments) {
+        if (arguments.length != 2 || !VALID_NAME.matcher(arguments[1]).matches()) {
+            player.sendMessage(messages.component("nickname.invalid-name"));
+            return;
+        }
         NickDraft draft = drafts.computeIfAbsent(player.getUniqueId(), ignored -> newDraft(player))
-            .withNickname(randomNickname(settings()));
+            .withNickname(arguments[1]);
+        drafts.put(player.getUniqueId(), draft);
+        if (steps.get(player.getUniqueId()) == NickStep.NAME) {
+            steps.put(player.getUniqueId(), NickStep.NAME);
+            openNameBook(player, draft);
+        } else {
+            applyDraft(player, draft);
+        }
+    }
+
+    private String randomSkin(String current) {
+        List<String> options = settings().randomSkins();
+        String selected = PaperNicknameProfiles.label(current);
+        List<String> different = options.stream().filter(option -> !option.equalsIgnoreCase(selected)).toList();
+        return PaperNicknameProfiles.randomSelection(pick(different.isEmpty() ? options : different));
+    }
+
+    private void reroll(Player player) {
+        NickDraft current = drafts.computeIfAbsent(player.getUniqueId(), ignored -> newDraft(player));
+        NickDraft draft = current.withNickname(randomNickname(settings(), current.nickname()));
         drafts.put(player.getUniqueId(), draft);
         steps.put(player.getUniqueId(), NickStep.NAME);
         openNameBook(player, draft);
@@ -370,7 +522,7 @@ final class PaperNicknameService implements Listener {
         NickProfile current = active.get(player.getUniqueId());
         String rank = current == null ? settings.ranks().getFirst() : current.displayRank();
         applyDraft(player, new NickDraft(
-            randomNickname(settings), rank, pick(settings.randomSkins())
+            randomNickname(settings, current == null ? "" : current.nickname()), rank, randomSkin(current == null ? "" : current.skinName())
         ));
     }
 
@@ -420,16 +572,20 @@ final class PaperNicknameService implements Listener {
         boolean nicknameChanged = current == null
             || !current.nickname().equalsIgnoreCase(profile.nickname());
         player.sendActionBar(messages.component("nickname.processing"));
-        CompletableFuture<Void> write = CompletableFuture.runAsync(
-            () -> persistEnabled(player.getUniqueId(), profile, nicknameChanged), blockingExecutor
-        );
+        CompletableFuture<Optional<ProfileProperty>> write = profiles.resolve(player, profile.skinName())
+            .thenApplyAsync(texture -> {
+                persistEnabled(player.getUniqueId(), profile, nicknameChanged);
+                return texture;
+            }, blockingExecutor);
         writes.put(player.getUniqueId(), write);
-        write.whenComplete((ignored, failure) -> main(() -> {
+        write.whenComplete((texture, failure) -> main(() -> {
             writes.remove(player.getUniqueId(), write);
             if (!player.isOnline()) return;
             if (failure != null) {
                 Throwable cause = unwrap(failure);
-                if (cause instanceof DuplicateNicknameException) {
+                if (cause instanceof PaperNicknameProfiles.SkinUnavailableException) {
+                    player.sendMessage(messages.component("nickname.skin-unavailable"));
+                } else if (cause instanceof DuplicateNicknameException) {
                     player.sendMessage(messages.component("nickname.name-in-use"));
                 } else if (cause instanceof NickLimitException) {
                     player.sendMessage(messages.component("nickname.daily-limit"));
@@ -442,7 +598,7 @@ final class PaperNicknameService implements Listener {
             active.put(player.getUniqueId(), profile);
             drafts.remove(player.getUniqueId());
             steps.remove(player.getUniqueId());
-            applyVisuals(player, profile);
+            applyVisuals(player, profile, texture);
             player.sendMessage(messages.component(
                 "nickname.enabled", Map.of("identity", identityLegacy(player))
             ));
@@ -450,8 +606,9 @@ final class PaperNicknameService implements Listener {
     }
 
     private void preload(Player player, long delay) {
+        if (isLoginServer()) return;
         plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-            if (!player.isOnline()) return;
+            if (!player.isOnline() || anonymous(player) || writes.containsKey(player.getUniqueId())) return;
             DatabaseAccess database = database();
             if (database == null) {
                 preload(player, Math.min(100L, delay + 20L));
@@ -460,7 +617,7 @@ final class PaperNicknameService implements Listener {
             CompletableFuture.supplyAsync(
                 () -> load(database, player.getUniqueId()), blockingExecutor
             ).whenComplete((profile, failure) -> main(() -> {
-                if (!player.isOnline()) return;
+                if (!player.isOnline() || anonymous(player) || writes.containsKey(player.getUniqueId())) return;
                 if (failure != null) {
                     logger.warn("Unable to load nickname for " + player.getUniqueId(), unwrap(failure));
                     return;
@@ -635,57 +792,54 @@ final class PaperNicknameService implements Listener {
         }
     }
 
+    private boolean isLoginServer() {
+        return serverId.equalsIgnoreCase("login") || serverId.toLowerCase(Locale.ROOT).startsWith("login-");
+    }
+
     private void applyVisuals(Player player, NickProfile profile) {
+        profiles.resolve(player, profile.skinName()).whenComplete((texture, failure) -> main(() -> {
+            if (!player.isOnline() || active.get(player.getUniqueId()) != profile) return;
+            if (failure != null) {
+                player.sendMessage(messages.component("nickname.skin-unavailable"));
+                applyVisuals(player, profile, profiles.originalTexture(player));
+            } else {
+                applyVisuals(player, profile, texture);
+            }
+        }));
+    }
+
+    private void applyVisuals(Player player, NickProfile profile, Optional<ProfileProperty> texture) {
         Component identity = titles.rankIdentity(profile.displayRank(), profile.nickname());
         player.displayName(identity);
         player.playerListName(identity);
-        disguiseProvider.apply(
-            player, profile.nickname(), profile.skinName(), disguiseName(player, profile)
-        );
-        synchronizeTab(player, profile, 0);
-    }
-
-    private void refreshDisguiseNames() {
-        for (Map.Entry<UUID, NickProfile> entry : active.entrySet()) {
-            Player player = plugin.getServer().getPlayer(entry.getKey());
-            if (player != null && player.isOnline()) {
-                disguiseProvider.updateName(player, disguiseName(player, entry.getValue()));
-            }
-        }
-    }
-
-    private String disguiseName(Player player, NickProfile profile) {
-        String identity = titles.rankIdentityLegacy(profile.displayRank(), profile.nickname());
-        if (!showsHealth()) return identity.replace('&', '§');
-        double health = Math.max(0.0D, player.getHealth());
-        return (identity + " &f[&c" + String.format(Locale.ROOT, "%.1f", health) + "❤&f]")
-            .replace('&', '§');
-    }
-
-    private boolean showsHealth() {
-        return serverId.toLowerCase(Locale.ROOT).contains("survival");
+        synchronizeTab(player, profile, texture.orElse(null), 0);
+        // Velocity dispatches the plugin message independently of subsequent gameplay packets.
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (!player.isOnline() || active.get(player.getUniqueId()) != profile) return;
+            profiles.apply(player, texture);
+            synchronizeTab(player, profile, texture.orElse(null), 0);
+        }, 3L);
     }
 
     private void restoreVisuals(Player player) {
         tabIntegration.restore(player);
-        disguiseProvider.remove(player);
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline() && !anonymous(player)) profiles.restore(player);
+        }, 3L);
         player.displayName(Component.text(player.getName()));
         player.playerListName(null);
         if (titleService != null) titleService.refreshPlayer(player);
     }
 
-    private void synchronizeTab(Player player, NickProfile profile, int attempt) {
-        if (!player.isOnline() || !profile.equals(active.get(player.getUniqueId()))) return;
-        boolean applied = tabIntegration.apply(
-            player,
-            profile.nickname(),
-            titles.prefixLegacy(profile.displayRank()),
-            titles.suffixLegacy(profile.displayRank())
+    private void synchronizeTab(Player player, NickProfile profile, ProfileProperty texture, int attempt) {
+        if (!player.isOnline() || profile != active.get(player.getUniqueId())) return;
+        boolean applied = tabIntegration.applyNickname(
+            player, profile.nickname(), titles.prefixLegacy(profile.displayRank()),
+            titles.suffixLegacy(profile.displayRank()), PaperTitleService.weight(profile.displayRank()), texture
         );
-        if (applied) tabIntegration.forceSort(player, PaperTitleService.weight(profile.displayRank()));
         if (!applied && attempt < 10) {
             plugin.getServer().getScheduler().runTaskLater(
-                plugin, () -> synchronizeTab(player, profile, attempt + 1), 10L
+                plugin, () -> synchronizeTab(player, profile, texture, attempt + 1), 10L
             );
         }
     }
@@ -696,7 +850,7 @@ final class PaperNicknameService implements Listener {
         if (current != null) {
             return new NickDraft(current.nickname(), current.displayRank(), current.skinName());
         }
-        return new NickDraft(randomNickname(settings), settings.ranks().getFirst(), player.getName());
+        return new NickDraft(randomNickname(settings, ""), settings.ranks().getFirst(), PaperNicknameProfiles.REAL);
     }
 
     private NickSettings settings() {
@@ -726,11 +880,11 @@ final class PaperNicknameService implements Listener {
         return List.copyOf(result);
     }
 
-    private static String randomNickname(NickSettings settings) {
+    private static String randomNickname(NickSettings settings, String previous) {
         for (int attempt = 0; attempt < 20; attempt++) {
             String value = pick(settings.prefixes()) + pick(settings.suffixes())
                 + ThreadLocalRandom.current().nextInt(10, 100);
-            if (value.length() <= 16) return value;
+            if (value.length() <= 16 && !value.equalsIgnoreCase(previous)) return value;
         }
         return "CCT" + ThreadLocalRandom.current().nextInt(100000, 999999);
     }
@@ -738,7 +892,7 @@ final class PaperNicknameService implements Listener {
     private void openBook(Player player, Component page) {
         player.openBook(Book.book(
             messages.component("nickname.book.title"),
-            Component.text("CCTSystem"),
+            Component.text("CCTStudio"),
             List.of(page)
         ));
     }
@@ -787,6 +941,7 @@ final class PaperNicknameService implements Listener {
     }
 
     private static String sanitizeSkin(String value) {
+        if (PaperNicknameProfiles.REAL.equals(value) || PaperNicknameProfiles.isPresetSelection(value)) return value;
         String normalized = value == null ? "Steve" : value.replaceAll("[^A-Za-z0-9_]", "");
         return normalized.isBlank() || normalized.length() > 16 ? "Steve" : normalized;
     }
@@ -835,6 +990,10 @@ final class PaperNicknameService implements Listener {
         List<String> randomSkins,
         int dailyLimit
     ) { }
+
+    private enum InputKind { NAME, SKIN }
+
+    private record ChatInput(InputKind kind, AtomicBoolean processing) { }
 
     private enum NickStep { RANK, SKIN, NAME }
 

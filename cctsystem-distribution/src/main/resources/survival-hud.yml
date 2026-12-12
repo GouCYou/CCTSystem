@@ -1,0 +1,11 @@
+# 仅生存服加载。资源包成功应用后才显示顶部状态栏。
+enabled: true
+# 与生存服 server.properties 的 resource-pack-id 对应。
+resource-pack-id: '56b42245-18ef-4c02-84d0-8dcf046dd02e'
+refresh-ticks: 20
+shortcut-label: 'Shift+F'
+unavailable-weather: '—'
+# 优先通过 PlaceholderAPI 解析世界名称（支持颜色代码）。留空或未安装 PlaceholderAPI 时回退到下方配置。
+world-placeholder: '%cctstudio_world_display%'
+# 可按 Bukkit 世界名覆盖维度文字（支持 & / § 颜色代码）。未命中时使用变量或所在维度的默认名称。
+world-names: {}

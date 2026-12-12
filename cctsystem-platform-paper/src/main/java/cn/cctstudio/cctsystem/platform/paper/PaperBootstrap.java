@@ -44,6 +44,10 @@ public final class PaperBootstrap extends JavaPlugin {
     private PaperAntiRedstoneAdapter antiRedstoneAdapter;
     private PaperMembershipAccessSynchronizer membershipAccessSynchronizer;
     private PaperTitleService titleService;
+    void updateStoreRanks(CommunityMenus menus){titleService.setStoreRanks(menus);}
+    void refreshTitles(UUID id){if(titleService!=null)titleService.onlineReload(id);}
+    private PaperSurvivalHud survivalHud;
+    private PaperTeleport teleport;
 
     public CompletionStage<Void> rewardSocialBinding(UUID playerUuid) {
         CctRuntime current = runtime;
@@ -58,6 +62,27 @@ public final class PaperBootstrap extends JavaPlugin {
         return SocialBindingRewards.deliver(bridge, playerUuid);
     }
 
+    public void recordPlots(java.util.List<java.util.List<String>> plots){
+        community.menus.db.tx(c->{
+            try(var st=c.prepareStatement("REPLACE INTO cct_plot_catalog VALUES(?,?,?,UTC_TIMESTAMP())")){
+                for(var row:plots){
+                    st.setString(1,row.get(0));st.setString(2,row.get(1));st.setInt(3,Integer.parseInt(row.get(2)));st.addBatch();
+                }
+                st.executeBatch();
+            }
+            return CommunityDb.update(c,"DELETE FROM cct_plot_catalog WHERE updated<UTC_TIMESTAMP()-INTERVAL 5 MINUTE");
+        }).exceptionally(e->{getLogger().warning("Plot catalog sync failed");return 0;});
+    }
+    public CompletionStage<java.util.List<UUID>> plotFriends(UUID id) {
+        String uid=id.toString();
+        return community.menus.db.tx(c->CommunityDb.rows(c,
+            "SELECT IF(a=?,b,a) FROM cct_friends WHERE state='friends' AND (a=? OR b=?)",uid,uid,uid)
+            .stream().map(row->UUID.fromString(row[0])).toList());
+    }
+    private volatile CommunityNetwork community;
+    public java.util.concurrent.CompletionStage<String> queryQq(java.util.UUID id,String command,String arg){
+        return community.query(id,command,arg);
+    }
     private PaperChatFilter chatFilter;
     cn.cctstudio.cctsystem.core.filter.ReloadingChatFilter chatRules() {
         if (chatFilter == null) throw new IllegalStateException("Chat filter unavailable");
@@ -172,6 +197,36 @@ public final class PaperBootstrap extends JavaPlugin {
                 config.serverId()
             );
             getServer().getPluginManager().registerEvents(vanish, this);
+            if (config.roles().contains(NodeRole.GAMEPLAY)) {
+                saveResourceIfMissing("teleport.yml");
+                try {
+                    teleport = new PaperTeleport(this, nicknames, vanish, PaperTeleport.supports(config.serverId()));
+                } catch (java.io.IOException | org.bukkit.configuration.InvalidConfigurationException
+                    | IllegalArgumentException e) {
+                    logger.error("CCTSystem could not load the bundled teleport configuration", e);
+                }
+            }
+            PaperChatMention chatMention = null;
+            if (!config.roles().contains(NodeRole.AUTH_AUTHORITY)) {
+                chatMention = new PaperChatMention(
+                    this,
+                    nicknames,
+                    vanish,
+                    created.providers(),
+                    platformTasks,
+                    created.executors().blocking(),
+                    logger
+                );
+                chatFilter.setMentions(chatMention);
+                networkChat.setMentions(new PaperNetworkMentions(this, nicknames, vanish, chatMention));
+                getServer().getPluginManager().registerEvents(chatMention, this);
+            }
+            PaperSurvivalShortcutListener survivalShortcut = null;
+            if ("survival".equalsIgnoreCase(config.serverId())) {
+                survivalShortcut = new PaperSurvivalShortcutListener(this);
+                getServer().getPluginManager().registerEvents(survivalShortcut, this);
+                configureSurvivalHud(survivalShortcut);
+            }
             getServer().getPluginManager().registerEvents(
                 new PaperShortcutListener(
                     nicknames, networkChat, messages, rewards, lobby, vanish,
@@ -203,9 +258,16 @@ public final class PaperBootstrap extends JavaPlugin {
                 menuDefinitions,
                 titleService,
                 nicknames,
-                mailbox
+                mailbox,
+                chatMention
             );
             getServer().getPluginManager().registerEvents(membershipMenu, this);
+            membershipMenu.community = new CommunityMenus(this,created,messages,titles);
+            titleService.setStoreRanks(membershipMenu.community);
+            community=new CommunityNetwork(membershipMenu.community,vanish,nicknames,chatFilter);
+            membershipMenu.community.network=community;
+            if (membershipMenu.community.lobby) created.providers().find(BridgeProvider.KEY)
+                .ifPresent(router -> CommunityWeb.register(router,membershipMenu.community));
             PaperMenuController menus = new PaperMenuController(
                 membershipMenu,
                 exchangeMenu,
@@ -214,7 +276,9 @@ public final class PaperBootstrap extends JavaPlugin {
                 logger,
                 messages,
                 networkChat,
-                titleService
+                titleService,
+                chatMention,
+                survivalShortcut
             );
             org.bukkit.command.PluginCommand cctCommand = getCommand("cct");
             if (cctCommand != null) {
@@ -222,6 +286,18 @@ public final class PaperBootstrap extends JavaPlugin {
                 cctCommand.setUsage(messages.raw("commands.player-usage"));
                 cctCommand.setExecutor(menus);
                 cctCommand.setTabCompleter(menus);
+            }
+            for (String route : java.util.List.of("friends", "party", "guild")) {
+                var entry = getCommand(route);
+                if (entry != null) entry.setExecutor((sender,command,label,args) -> {
+                    if (!(sender instanceof org.bukkit.entity.Player player)) return true;
+                    if(args.length==0){player.sendMessage(SocialChat.help(route));return true;}
+                    String[] forwarded = new String[args.length + 1];
+                    forwarded[0] = route;
+                    System.arraycopy(args,0,forwarded,1,args.length);
+                    if (args.length > 0 && route.equals("party") && args[0].equalsIgnoreCase("leader")) forwarded[1]="transfer";
+                    return membershipMenu.community.handle(player,forwarded);
+                });
             }
             org.bukkit.command.PluginCommand shoutCommand = getCommand("shout");
             if (shoutCommand != null) shoutCommand.setExecutor(menus);
@@ -238,6 +314,7 @@ public final class PaperBootstrap extends JavaPlugin {
                     created.providers(), platformTasks, config, logger,
                     messages, menuDefinitions, titleService, mailbox
                 );
+                admin.storeReload=membershipMenu.community::reloadStore;
                 cctAdminCommand.setExecutor(admin);
                 cctAdminCommand.setTabCompleter(admin);
             }
@@ -260,6 +337,7 @@ public final class PaperBootstrap extends JavaPlugin {
                 if (throwable == null) {
                     logger.info("CCTSystem Paper node is ready");
                     getServer().getScheduler().runTask(this, titleService::start);
+                    getServer().getScheduler().runTaskLater(this,()->StoreNpcMigration.run(this,config.serverId()),100L);
                 } else {
                     logger.error("CCTSystem failed to initialize", throwable);
                     getServer().getScheduler().runTask(this, () -> getServer().getPluginManager().disablePlugin(this));
@@ -276,6 +354,10 @@ public final class PaperBootstrap extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (teleport != null) teleport.close();
+        teleport = null;
+        if (survivalHud != null) survivalHud.close();
+        survivalHud = null;
         PaperIdentityExpansion expansion = identityExpansion;
         identityExpansion = null;
         if (expansion != null) expansion.unregister();
@@ -323,6 +405,20 @@ public final class PaperBootstrap extends JavaPlugin {
     private void saveResourceIfMissing(String resourcePath) {
         Path target = getDataFolder().toPath().resolve(resourcePath);
         if (Files.notExists(target)) saveResource(resourcePath, false);
+    }
+
+    private void configureSurvivalHud(PaperSurvivalShortcutListener shortcut) {
+        saveResourceIfMissing("survival-hud.yml");
+        var config = YamlConfiguration.loadConfiguration(getDataFolder().toPath().resolve("survival-hud.yml").toFile());
+        if (!config.getBoolean("enabled", true)) return;
+
+        var serverPack = getServer().getServerResourcePack();
+        if (serverPack == null || !serverPack.getId().toString().equalsIgnoreCase(config.getString("resource-pack-id", ""))) {
+            getLogger().warning("Survival HUD requires its resource pack ID in server.properties and survival-hud.yml");
+            return;
+        }
+        survivalHud = new PaperSurvivalHud(this, config, serverPack.getId(), shortcut);
+        getServer().getPluginManager().registerEvents(survivalHud, this);
     }
 
     private void registerNicknameCommand(

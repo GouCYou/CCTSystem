@@ -65,6 +65,9 @@ final class PaperMembershipMenu implements Listener {
     private final PaperTitleService titleService;
     private final PaperNicknameService nicknameService;
     private final PaperMailbox mailbox;
+    private final PaperChatMention chatMention;
+    private final Set<String> temporaryTiers;
+    private final Set<String> bindingTiers;
     private final List<MembershipTier> configuredTiers;
     private final Set<UUID> inFlight = ConcurrentHashMap.newKeySet();
     private final Map<UUID, CompletableFuture<PersonalData>> personalLoads =
@@ -87,7 +90,8 @@ final class PaperMembershipMenu implements Listener {
         PaperMenus menus,
         PaperTitleService titleService,
         PaperNicknameService nicknameService,
-        PaperMailbox mailbox
+        PaperMailbox mailbox,
+        PaperChatMention chatMention
     ) {
         this.plugin = plugin;
         this.providers = providers;
@@ -101,6 +105,10 @@ final class PaperMembershipMenu implements Listener {
         this.titleService = titleService;
         this.nicknameService = nicknameService;
         this.mailbox = mailbox;
+        this.chatMention = chatMention;
+        this.bindingTiers = config.membership().tiers().stream().filter(t -> t.bindingRequired())
+            .map(MembershipTierConfig::key).collect(java.util.stream.Collectors.toSet());
+        this.temporaryTiers=config.membership().tiers().stream().filter(MembershipTierConfig::allowTemporary).map(MembershipTierConfig::key).collect(java.util.stream.Collectors.toSet());
         this.configuredTiers = config.membership().tiers().stream()
             .filter(MembershipTierConfig::enabled)
             .sorted(java.util.Comparator.comparingInt(MembershipTierConfig::priority))
@@ -108,6 +116,7 @@ final class PaperMembershipMenu implements Listener {
             .toList();
     }
 
+    CommunityMenus community;
     void openPersonal(Player player) {
         Services services = services(player);
         if (services == null) return;
@@ -117,11 +126,14 @@ final class PaperMembershipMenu implements Listener {
             summaryCache.get(uuid), pointsCache.get(uuid), layout
         );
         holder.inventory = plugin.getServer().createInventory(
-            holder, layout.size(), messages.component(layout.titleKey())
+            holder, layout.size(), CommunityMenus.text("&8个人档案")
         );
         renderPersonal(player, holder);
         player.openInventory(holder.inventory);
         refreshPersonal(player, holder, services);
+        if(community!=null)community.refresh(player,()->{
+            if(player.getOpenInventory().getTopInventory()==holder.inventory)renderPersonal(player,holder);
+        });
     }
 
     void openMemberships(Player player) {
@@ -136,11 +148,17 @@ final class PaperMembershipMenu implements Listener {
             layout
         );
         holder.inventory = plugin.getServer().createInventory(
-            holder, layout.size(), messages.component(layout.titleKey())
+            holder, layout.size(), messages.component(layout.titleKey()).decoration(TextDecoration.ITALIC, false)
         );
         renderMembership(player, holder);
         player.openInventory(holder.inventory);
         refreshMembership(player, holder, services);
+        community.async(player, community.db.tx(c -> CommunityDb.one(c,
+            "SELECT COALESCE(SUM(available),0) FROM cct_tickets WHERE uid=? AND available>0 AND expires>UTC_TIMESTAMP(3)", uuid)),
+            balance -> {
+                holder.temporaryBalance = balance;
+                if (player.getOpenInventory().getTopInventory() == holder.inventory) renderMembership(player, holder);
+            });
     }
 
     @EventHandler
@@ -156,6 +174,14 @@ final class PaperMembershipMenu implements Listener {
             || event.getClickedInventory() != event.getView().getTopInventory()) return;
         int slot = event.getRawSlot();
         if (holder instanceof PersonalHolder personal) {
+            String route=personal.routes.get(slot);
+            if(route!=null){
+                plugin.getServer().getScheduler().runTask(plugin,()->{
+                    if(player.getOpenInventory().getTopInventory()==personal.inventory){
+                        player.closeInventory(); player.performCommand("cct "+route);
+                    }
+                });return;
+            }
             switch (personal.layout.actionAt(slot)) {
                 case "OPEN_MEMBERSHIP" -> openMemberships(player);
                 case "OPEN_EXCHANGE" -> exchangeMenu.open(player);
@@ -168,29 +194,57 @@ final class PaperMembershipMenu implements Listener {
                         mailbox.open(player);
                     });
                 }
-                case "REDEEM_HINT" -> player.sendMessage(messages.chat("menus.personal.redeem-hint"));
+                case "OPEN_MENTION" -> {
+                    if (chatMention != null) {
+                        chatMention.openMenu(player, () -> openPersonal(player));
+                    }
+                }
+                case "REDEEM_HINT" -> plugin.getServer().getScheduler().runTask(plugin,()->{ if(player.getOpenInventory().getTopInventory()==personal.inventory)community.input(player,"输入兑换码",code->player.performCommand("cct redeem "+code)); });
                 case "CLOSE" -> player.closeInventory();
                 default -> { }
             }
             return;
         }
         if (holder instanceof MembershipHolder memberships) {
-            if (memberships.applyingDiscount && (slot == memberships.inventory.getSize() - 1
+            if (memberships.applyingDiscount && (slot == memberships.discountSlot()
                 || "PURCHASE_MEMBERSHIP".equals(memberships.layout.actionAt(slot)))) {
                 player.sendMessage(messages.chat("discount-code.applying"));
                 return;
             }
-            if(slot==memberships.inventory.getSize()-1) {
-                plugin.getServer().getScheduler().runTask(plugin,() -> openDiscountAnvil(player,memberships)); return;
+            if (slot == memberships.discountSlot()) {
+                plugin.getServer().getScheduler().runTask(plugin, () -> {
+                    if (player.getOpenInventory().getTopInventory() == memberships.inventory)
+                        openDiscountAnvil(player, memberships);
+                });
+                return;
             }
             String action = memberships.layout.actionAt(slot);
-            if ("OPEN_PERSONAL".equals(action)) {
-                openPersonal(player);
+            if ("CLOSE".equals(action)) {
+                player.closeInventory();
+                return;
+            }
+            if ("OPEN_PERSONAL".equals(action) || "OPEN_STORE".equals(action)) {
+                plugin.getServer().getScheduler().runTask(plugin, () -> {
+                    if (player.getOpenInventory().getTopInventory() != memberships.inventory) return;
+                    if ("OPEN_STORE".equals(action)) player.performCommand("cct store");
+                    else openPersonal(player);
+                });
+                return;
+            }
+            if ("TOGGLE_BENEFITS".equals(action)) {
+                memberships.benefitsMode = !memberships.benefitsMode;
+                renderMembership(player, memberships);
                 return;
             }
             if (!"PURCHASE_MEMBERSHIP".equals(action)) return;
             MembershipMenuTier view = memberships.tiersBySlot.get(slot);
             if (view == null) return;
+            if (!event.isLeftClick() && !event.isRightClick()) return;
+            if (memberships.benefitsMode || event.isRightClick()) {
+                memberships.benefitsMode = !memberships.benefitsMode;
+                renderMembership(player, memberships);
+                return;
+            }
             if (!view.available()) {
                 boolean loading = view.unavailableCode() == null;
                 player.sendActionBar(loading
@@ -305,50 +359,97 @@ final class PaperMembershipMenu implements Listener {
 
     private void renderPersonal(Player player, PersonalHolder holder) {
         Inventory inventory = holder.inventory;
-        holder.layout.fill(inventory);
-        PaperMenus.MenuItemDefinition profile = holder.layout.item("profile");
-        inventory.setItem(profile.slot(), playerHead(
-            player, accountLore(player, holder.summary, holder.points)
-        ));
-        putConfigured(inventory, holder.layout.item("membership"),
-            messages.component("menus.personal.membership-name"),
-            messages.components("menus.personal.membership-lore"), Material.NETHER_STAR);
-        putConfigured(inventory, holder.layout.item("exchange"),
-            messages.component("menus.personal.exchange-name"),
-            messages.components("menus.personal.exchange-lore"), Material.EMERALD);
-        putConfigured(inventory, holder.layout.item("redeem"),
-            messages.component("menus.personal.redeem-name"),
-            messages.components("menus.personal.redeem-lore"), Material.NAME_TAG);
-        putConfigured(inventory, holder.layout.item("prefix"),
-            messages.component("menus.personal.prefix-name"),
-            messages.components("menus.personal.prefix-lore"), Material.ANVIL);
-        putConfigured(inventory, holder.layout.item("nickname"),
-            messages.component("menus.personal.nickname-name"),
-            messages.components("menus.personal.nickname-lore"), Material.ENDER_EYE);
-        var mail = holder.layout.items().get("mail");
-        if (mailbox.enabled() && mail != null) {
-            putConfigured(inventory, mail, messages.component("menus.personal.mail-name"),
-                messages.components("menus.personal.mail-lore"), Material.WRITABLE_BOOK);
-        }
-        putConfigured(inventory, holder.layout.item("close"),
-            messages.component("menus.personal.close-name"), List.of(), Material.BARRIER);
+        inventory.clear();
+        holder.routes.clear();
+        SocialNav.draw(inventory,player,0,holder.routes::put);
+        community.heads.load(player,inventory,2,player.getUniqueId(),player.getName());
+        var account = new ArrayList<Component>();
+        String rank=titles.primaryGroup(player);
+        if(PaperTitleService.weight(rank)<5)rank=titles.memberRank(player.getUniqueId());
+        account.add(CommunityMenus.text("&7Rank： &b"+switch(rank.toLowerCase(java.util.Locale.ROOT)){
+            case "vipp","vip_plus" -> "VIP&6+";
+            case "mvpp","mvp_plus" -> "MVP&c+";
+            case "default" -> "&7普通玩家";
+            default -> rank.toUpperCase(java.util.Locale.ROOT);
+        }));
+        account.addAll(accountLore(player,holder.summary,holder.points));
+        account.add(Component.empty());
+        account.add(CommunityMenus.text("&e点击打开点券商店！"));
+        var head=playerHead(player,account);
+        head.editMeta(m->m.displayName(CommunityMenus.text("&a角色信息")));
+        int center=holder.layout.item("profile").slot();
+        inventory.setItem(center,head);
+        community.heads.load(player,inventory,center,player.getUniqueId(),player.getName());
+        holder.routes.put(center,"store");
+        String[] stats=community.profiles.get(player.getUniqueId());
+
+        String points=holder.points==null?"…":integer(holder.points);
+        tile(holder,"membership","会员中心","查看会员权益、开通或续费");
+        tile(holder,"exchange","点券兑换","使用游戏货币兑换点券");
+        tile(holder,"redeem","兑换码","输入兑换码领取奖励");
+        tile(holder,"prefix","我的称号","选择要佩戴的前缀与后缀");
+        tile(holder,"nickname","匿名身份","管理昵称和外观");
+        if(mailbox.enabled())tile(holder,"mail","我的邮件","查看邮件与待领取的奖励");
+        if(chatMention!=null)tile(holder,"mention","提及设置","设置聊天中的提及提醒");
+        tile(holder,"close","关闭","返回游戏");
+        tile(holder,"store","点券商店","浏览会员和称号等商品。","","普通点券 &6"+points,
+            "限时点券 &b"+(stats==null?"…":stats[3]));
+    }
+
+    private void tile(PersonalHolder holder,String key,String title,String... lore){
+        var definition=holder.layout.item(key);
+        var lines=new ArrayList<>(List.of(lore));
+        lines.add(""); lines.add(key.equals("close")?"&e点击关闭！":key.equals("redeem")?"&e点击输入！":"&e点击查看！");
+        holder.inventory.setItem(definition.slot(),SocialNav.item(definition.material(Material.PAPER),title,lines.toArray(String[]::new)));
+        if(Set.of("wallet","guild","friends","level","store").contains(key))holder.routes.put(definition.slot(),key);
     }
 
     private void renderMembership(Player player, MembershipHolder holder) {
         Inventory inventory = holder.inventory;
+        inventory.clear();
         holder.layout.fill(inventory);
         holder.tiersBySlot.clear();
-        PaperMenus.MenuItemDefinition profile = holder.layout.item("profile");
-        inventory.setItem(profile.slot(), playerHead(
-            player, accountLore(player, holder.summary, holder.points)
-        ));
+        for (var button : holder.layout.items().values()) {
+            var icon = switch (button.id()) {
+                case "left", "right" -> SocialNav.item(button.material(Material.YELLOW_STAINED_GLASS_PANE), " ");
+                case "back" -> SocialNav.item(button.material(Material.ARROW), "返回个人档案");
+                case "store" -> SocialNav.item(button.material(Material.CHEST), "&6点券商店");
+                case "close" -> SocialNav.item(button.material(Material.BARRIER), "&c关闭");
+                case "compare" -> holder.benefitsMode
+                    ? SocialNav.item(Material.GOLD_INGOT, "&6查看价格", "点击返回开通与续费")
+                    : SocialNav.item(button.material(Material.BOOK), "&a对比会员权益", "点击切换至权益一览");
+                default -> null;
+            };
+            if (icon != null) inventory.setItem(button.slot(), icon);
+        }
+        int profile = holder.layout.item("profile").slot();
+        List<Component> info = new ArrayList<>();
+        var active = holder.summary == null ? null : holder.summary.active();
+        if (active == null) {
+            info.add(CommunityMenus.text(holder.summary == null ? "&7会员信息加载中…" : "&7当前会员  &f未开通"));
+        } else {
+            info.add(CommunityMenus.text("&7当前会员  ").append(titles.tierTitle(active.tier())));
+            info.add(CommunityMenus.text("&7剩余时间  &a" + remaining(active)));
+            info.add(CommunityMenus.text("&7到期时间  &f" + date(active.expiresAt())));
+        }
+        info.add(Component.empty());
+        info.add(CommunityMenus.text("&7普通点券  &6" + (holder.points == null ? "…" : integer(holder.points))));
+        info.add(CommunityMenus.text("&7限时点券  &b" + (holder.temporaryBalance == null
+            ? CommunityMenus.temporary.getOrDefault(player.getUniqueId(), "…") : holder.temporaryBalance)));
+        inventory.setItem(profile, playerHead(player, info));
+        community.heads.load(player, inventory, profile, player.getUniqueId(), player.getName());
         for (MembershipMenuTier view : holder.tiers) {
             PaperMenus.MenuItemDefinition purchase = findItem(
                 holder.layout, "PURCHASE_MEMBERSHIP", view.tier().key()
             );
             if (purchase != null) {
                 holder.tiersBySlot.put(purchase.slot(), view);
-                inventory.setItem(purchase.slot(), tierItem(view, holder.summary, purchase,holder.discountCode!=null));
+                var icon = holder.benefitsMode ? benefitsBook(view.tier(), purchase)
+                    : tierItem(view, holder.summary, purchase, holder.discountCode != null);
+                if (active != null && active.tier().key().equals(view.tier().key())) {
+                    icon.editMeta(meta -> meta.setEnchantmentGlintOverride(true));
+                }
+                inventory.setItem(purchase.slot(), icon);
             }
             PaperMenus.MenuItemDefinition benefits = findItem(
                 holder.layout, "VIEW_BENEFITS", view.tier().key()
@@ -357,15 +458,17 @@ final class PaperMembershipMenu implements Listener {
                 inventory.setItem(benefits.slot(), benefitsBook(view.tier(), benefits));
             }
         }
-        inventory.setItem(inventory.getSize() - 1, item(holder.applyingDiscount ? Material.CLOCK : Material.NAME_TAG,
+        inventory.setItem(holder.discountSlot(), item(holder.applyingDiscount ? Material.CLOCK : Material.NAME_TAG,
             messages.component(holder.applyingDiscount ? "discount-code.applying" : "discount-code.title"),
-            holder.discountCode == null ? List.of() : List.of(Component.text(holder.discountCode))));
-        putConfigured(inventory, holder.layout.item("back"),
-            messages.component("menus.membership.back-name"), List.of(), Material.ARROW);
+            holder.applyingDiscount ? List.of() : holder.discountCode == null
+                ? List.of(CommunityMenus.text("&e点击输入折扣码！"))
+                : List.of(CommunityMenus.text("&a已应用  ").append(Component.text(holder.discountCode)),
+                    CommunityMenus.text("&7点击修改，留空可清除"))));
     }
 
     private List<Component> accountLore(Player player, MembershipSummary summary, Integer points) {
         List<Component> lore = new ArrayList<>();
+        if(community!=null)community.lore(player,lore);
         lore.add(messages.component("menus.account.title-label").append(titles.playerTitle(player)));
         lore.add(messages.component("menus.account.points", Map.of(
             "value", points == null ? messages.raw("menus.account.loading") : integer(points)
@@ -413,10 +516,11 @@ final class PaperMembershipMenu implements Listener {
                 : messages.component(errorPath(view.unavailableCode())));
         } else {
             lore.add(price(view.quote()));
+            if(temporaryTiers.contains(tier.key()))lore.add(CommunityMenus.text("&a支持限时点券"));
             lore.add(messages.component("menus.membership.duration", Map.of(
                 "days", tier.durationDays()
             )));
-            if (!hideCodeDetails && view.quote().promotionEndsAt() != null) {
+            if (!hideCodeDetails && view.quote().promotionEndsAt() != null && view.quote().promotionEndsAt().isBefore(Instant.parse("9999-01-01T00:00:00Z"))) {
                 lore.add(messages.component("menus.membership.promotion-left", Map.of(
                     "time", countdown(view.quote().promotionEndsAt())
                 )));
@@ -432,15 +536,15 @@ final class PaperMembershipMenu implements Listener {
                 "time", remaining(owned)
             )));
         }
-        if (view.quote() != null) {
-            lore.add(Component.empty());
+        if (bindingTiers.contains(tier.key())) lore.add(CommunityMenus.text("&7购买条件  &f已绑定账号"));
+        lore.add(Component.empty());
+        if (view.available()) {
             MembershipEntitlement active = summary == null ? null : summary.active();
-            String action = active != null && active.tier().key().equals(tier.key())
-                ? "menus.membership.renew"
-                : active != null && tier.priority() > active.tier().priority()
-                    ? "menus.membership.upgrade"
-                    : "menus.membership.purchase";
-            lore.add(messages.component(action));
+            String action = active != null && active.tier().key().equals(tier.key()) ? "续费"
+                : active != null && tier.priority() > active.tier().priority() ? "升级" : "开通";
+            lore.add(CommunityMenus.text("&e左键" + action + "  &8┃  &b右键查看权益"));
+        } else {
+            lore.add(CommunityMenus.text("&b右键查看权益"));
         }
         return item(material, titles.tierTitle(tier), lore);
     }
@@ -453,6 +557,11 @@ final class PaperMembershipMenu implements Listener {
             .map(this::benefitLine)
             .toList();
         if (lore.isEmpty()) lore = List.of(messages.component("menus.membership.no-benefits"));
+        if ("PURCHASE_MEMBERSHIP".equals(definition.action())) {
+            lore = new ArrayList<>(lore);
+            lore.add(Component.empty());
+            lore.add(CommunityMenus.text("&e点击返回价格一览！"));
+        }
         return item(
             definition.material(Material.BOOK),
             titles.tierTitle(tier).append(messages.component("menus.membership.benefits-suffix")),
@@ -485,7 +594,7 @@ final class PaperMembershipMenu implements Listener {
         PaperMenus.MenuDefinition layout = menus.get("upgrade");
         UpgradeHolder holder = new UpgradeHolder(tier.key(), layout, discountCode);
         holder.inventory = plugin.getServer().createInventory(
-            holder, layout.size(), messages.component(layout.titleKey())
+            holder, layout.size(), messages.component(layout.titleKey()).decoration(TextDecoration.ITALIC, false)
         );
         layout.fill(holder.inventory);
         putConfigured(holder.inventory, layout.item("pause"),
@@ -507,7 +616,7 @@ final class PaperMembershipMenu implements Listener {
             null, "menu-" + UUID.randomUUID(), layout
         );
         holder.inventory = plugin.getServer().createInventory(
-            holder, layout.size(), messages.component(layout.titleKey())
+            holder, layout.size(), messages.component(layout.titleKey()).decoration(TextDecoration.ITALIC, false)
         );
         holder.discountCode=discountCode;
         renderConfirmation(holder);
@@ -537,7 +646,7 @@ final class PaperMembershipMenu implements Listener {
         );
         holder.discountCode=discountCode;
         holder.inventory = plugin.getServer().createInventory(
-            holder, layout.size(), messages.component(layout.titleKey())
+            holder, layout.size(), messages.component(layout.titleKey()).decoration(TextDecoration.ITALIC, false)
         );
         renderConfirmation(holder);
         player.openInventory(holder.inventory);
@@ -555,6 +664,7 @@ final class PaperMembershipMenu implements Listener {
         } else {
             List<Component> lore = new ArrayList<>();
             lore.add(price(holder.quote));
+            if(temporaryTiers.contains(holder.quote.targetTier().key()))lore.add(CommunityMenus.text("&a支持限时点券"));
             if (holder.quote.upgradeCreditPoints() > 0) {
                 lore.add(messages.component("menus.confirmation.credit", Map.of(
                     "points", holder.quote.upgradeCreditPoints()
@@ -587,7 +697,7 @@ final class PaperMembershipMenu implements Listener {
         MembershipQuote quote = holder.quote;
         services.memberships().purchase(new MembershipPurchaseRequest(
             player.getUniqueId(), quote.targetTier().key(), quote.months(),
-            quote.upgradeMode(), holder.idempotencyKey, "MENU", holder.discountCode
+            quote.upgradeMode(), holder.idempotencyKey, "MENU", holder.discountCode, quote.finalPricePoints()
         )).whenComplete((order, failure) -> main(() -> {
             inFlight.remove(player.getUniqueId());
             if (!ready(player)) return;
@@ -812,6 +922,7 @@ final class PaperMembershipMenu implements Listener {
     }
 
     private static final class PersonalHolder implements InventoryHolder {
+        final Map<Integer,String> routes=new java.util.HashMap<>();
         private MembershipSummary summary;
         private Integer points;
         private final PaperMenus.MenuDefinition layout;
@@ -839,6 +950,13 @@ final class PaperMembershipMenu implements Listener {
         private String discountInput;
         private boolean applyingDiscount;
         private int discountRevision;
+        private boolean benefitsMode;
+        private String temporaryBalance;
+
+        int discountSlot() {
+            var discount = layout.items().get("discount");
+            return discount == null ? inventory.getSize() - 1 : discount.slot();
+        }
         private Integer points;
         private List<MembershipMenuTier> tiers;
         private final PaperMenus.MenuDefinition layout;

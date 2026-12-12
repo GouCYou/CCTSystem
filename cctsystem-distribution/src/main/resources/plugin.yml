@@ -6,6 +6,15 @@ load: POSTWORLD
 authors: [GouC]
 description: CCTStudio unified network core
 commands:
+  friends:
+    aliases: [friend, f]
+    permission: cctsystem.use
+  party:
+    aliases: [p]
+    permission: cctsystem.use
+  guild:
+    aliases: [guilds, g]
+    permission: cctsystem.use
   mail:
     description: 在聊天栏查看邮件
     usage: /mail [claimall]
@@ -38,9 +47,19 @@ commands:
     aliases: [v]
     permission: cctsystem.vanish
 permissions:
+  cctsystem.community.admin:
+    default: op
   cctsystem.use:
     default: true
   cctsystem.admin:
+    default: op
+  cctsystem.mention.all:
+    default: op
+  cctsystem.teleport.use:
+    default: true
+  cctsystem.teleport.force:
+    default: op
+  cctsystem.teleport.reload:
     default: op
   cctsystem.shout:
     default: false
@@ -64,7 +83,6 @@ softdepend:
   - Vault
   - LuckPerms
   - SkinsRestorer
-  - LibsDisguises
   - PlaceholderAPI
   - TAB
   - QQBotAuth

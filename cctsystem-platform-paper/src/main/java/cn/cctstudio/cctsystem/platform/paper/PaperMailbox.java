@@ -73,11 +73,20 @@ final class PaperMailbox implements Listener {
 
     void register() {
         var command = plugin.getCommand("mail");
-        if (command != null) command.setExecutor((sender, ignored, label, arguments) -> {
-            if (sender instanceof Player player) command(player, arguments);
-            else sender.sendMessage(green("请在游戏中使用 /mail。"));
-            return true;
-        });
+        if (command != null) {
+            command.setExecutor((sender, ignored, label, arguments) -> {
+                if (sender instanceof Player player) command(player, arguments);
+                else sender.sendMessage(green("请在游戏中使用 /mail。"));
+                return true;
+            });
+            command.setTabCompleter((sender, ignored, alias, arguments) -> {
+                if (!(sender instanceof Player) || arguments.length != 1) return List.of();
+                String prefix = arguments[0].toLowerCase(Locale.ROOT);
+                return List.of("claimall").stream()
+                    .filter(candidate -> candidate.startsWith(prefix))
+                    .toList();
+            });
+        }
         if (!enabled()) return;
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
         if (lobby || !types.isEmpty()) plugin.getServer().getScheduler().runTaskTimer(plugin, this::poll, 100, 40);

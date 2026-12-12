@@ -86,6 +86,37 @@ final class JdbcMembershipServiceIntegrationTest {
     }
 
     @Test
+    void bindingPricePolicy() throws Exception {
+        UUID player=UUID.randomUUID();
+        var offer=new MembershipTierConfig.BindingOffer(true,"qq",2000,NOW.toString(),NOW.plusSeconds(60).toString());
+        assertTrue(offer.applies(true,false,NOW));
+        assertFalse(offer.applies(false,true,NOW));
+        assertFalse(offer.applies(true,true,NOW.plusSeconds(60)));
+        service=new JdbcMembershipService(store,points,promotions,
+            ignored->CompletableFuture.completedFuture(new MembershipAccess(accessGroups)),Clock.fixed(NOW,ZoneOffset.UTC),60,365,
+            java.util.Set.of("admin"),java.util.Set.of("vip"),true,projectionSignals::incrementAndGet)
+            .policies(List.of(new MembershipTierConfig("vip","VIP",100,"vip",30,100,8000,"GOLD_INGOT",List.of(),true,false,List.of(offer),true)));
+        assertEquals(100,service.quote(player,"vip",1,UpgradeMode.NONE).toCompletableFuture().get().finalPricePoints());
+        org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+            ()->service.quote(player,"mvp",1,UpgradeMode.NONE).toCompletableFuture().get());
+        try(Connection c=database.connection();var q=c.prepareStatement("INSERT INTO qqbotauth_bindings VALUES (?,'BindPolicy','test',?,0,'VERIFIED')")){
+            q.setString(1,player.toString());q.setString(2,player.toString());q.executeUpdate();
+        }
+        assertEquals(80,service.quote(player,"vip",1,UpgradeMode.NONE).toCompletableFuture().get().finalPricePoints());
+        assertEquals(80,service.menu(player).toCompletableFuture().get().tiers().getFirst().quote().finalPricePoints());
+        try(Connection c=database.connection();var q=c.prepareStatement("INSERT INTO cct_tickets VALUES(UUID(),?,30,30,DATE_ADD(UTC_TIMESTAMP(),INTERVAL 1 DAY),'test')")){
+            q.setString(1,player.toString());q.executeUpdate();
+        }
+        int previous=points.balance;
+        org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,()->service.purchase(
+            new MembershipPurchaseRequest(player,"vip",1,UpgradeMode.NONE,"stale-"+player,"TEST",null,70)).toCompletableFuture().get());
+        var result=service.purchase(new MembershipPurchaseRequest(player,"vip",1,UpgradeMode.NONE,"binding-"+player,"TEST",null)).toCompletableFuture().get();
+        assertEquals(MembershipOrderStatus.COMPLETED,result.status());
+        assertEquals(80,result.finalPricePoints());
+        assertEquals(previous-50,points.balance);
+    }
+
+    @Test
     void javaRewardQueuesBehindHigherMembershipAndTwoWorkersGrantOnlyOnce() throws Exception {
         Session session = javaSession("RewardA");
         var rewardStore = new PremiumLoginStore(database);

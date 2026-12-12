@@ -1,11 +1,29 @@
 package cn.cctstudio.cctsystem.platform.paper;
 
+import java.util.regex.Pattern;
+
 final class TabAffixFormatting {
+    private static final String LEGACY_CODE = "&(?:#[0-9a-f]{6}|[0-9a-fk-orx])";
+    private static final Pattern LEGACY_FORMATTING = Pattern.compile(LEGACY_CODE, Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRAILING_FORMATTING = Pattern.compile(
+        "(?:" + LEGACY_CODE + "|\\p{javaWhitespace})+$", Pattern.CASE_INSENSITIVE
+    );
+
     private TabAffixFormatting() {
     }
 
+    static String tabPrefix(String legacy) {
+        String prefix = legacy.stripTrailing();
+        if (!hasVisibleText(prefix)) return prefix;
+        var trailing = TRAILING_FORMATTING.matcher(prefix);
+        if (trailing.find()) {
+            prefix = prefix.substring(0, trailing.start()) + trailing.group().replaceAll("\\p{javaWhitespace}+", "");
+        }
+        return prefix + " ";
+    }
+
     static String replaceAffix(String template, String replacement, boolean prefix) {
-        String value = template == null ? "" : template;
+        String value = template == null ? "" : template.replace("%cctsystem_tab_prefix%", "%cctsystem_prefix%");
         String affix = replacement == null ? "" : replacement.strip();
         String inserted = prefix || !hasVisibleText(affix) ? affix : " " + affix;
         String replaced = value
@@ -37,6 +55,6 @@ final class TabAffixFormatting {
     }
 
     private static boolean hasVisibleText(String value) {
-        return !value.replaceAll("(?i)&[0-9A-FK-ORX]", "").isBlank();
+        return !LEGACY_FORMATTING.matcher(value).replaceAll("").isBlank();
     }
 }

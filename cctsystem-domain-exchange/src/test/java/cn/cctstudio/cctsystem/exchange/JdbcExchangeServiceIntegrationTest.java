@@ -65,14 +65,14 @@ class JdbcExchangeServiceIntegrationTest {
         store = new JdbcExchangeStore(
             database,
             executors,
-            300,
+            517,
             ZoneId.of("Asia/Shanghai"),
             "integration-node"
         );
         store.syncConfiguration(java.util.List.of(SOURCE)).toCompletableFuture().get(5, TimeUnit.SECONDS);
         service = new JdbcExchangeService(
             Map.of(SOURCE.sourceId(), SOURCE),
-            300,
+            517,
             currency,
             points,
             store,
@@ -103,7 +103,7 @@ class JdbcExchangeServiceIntegrationTest {
         ExchangeResult recovered = store.result(transactionId).toCompletableFuture().get(5, TimeUnit.SECONDS);
 
         assertEquals(ExchangeStatus.FAILED, recovered.status());
-        assertEquals(300, recovered.weeklyRemainingPoints());
+        assertEquals(517, recovered.weeklyRemainingPoints());
         assertEquals("NODE_RESTARTED_BEFORE_EXTERNAL_CALL", recovered.errorCode());
     }
 
@@ -185,7 +185,7 @@ class JdbcExchangeServiceIntegrationTest {
         CompletionStage<ExchangeResult> first = service.execute(new ExchangeRequest(
             playerUuid,
             SOURCE.sourceId(),
-            200,
+            400,
             ExchangeOrigin.WEB,
             "integration-concurrent-a"
         ));
@@ -202,7 +202,7 @@ class JdbcExchangeServiceIntegrationTest {
         int completed = (a.completed() ? a.requestedPoints() : 0)
             + (b.completed() ? b.requestedPoints() : 0);
 
-        assertTrue(completed <= 300);
+        assertTrue(completed <= 517);
         assertTrue(a.errorCode() == null || "WEEKLY_LIMIT_EXCEEDED".equals(a.errorCode())
             || "OPERATION_IN_PROGRESS".equals(a.errorCode()));
         assertTrue(b.errorCode() == null || "WEEKLY_LIMIT_EXCEEDED".equals(b.errorCode())

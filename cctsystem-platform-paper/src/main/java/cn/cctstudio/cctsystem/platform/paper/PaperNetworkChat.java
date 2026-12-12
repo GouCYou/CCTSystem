@@ -13,6 +13,7 @@ final class PaperNetworkChat {
     private final PaperMessages messages;
     private final PaperChatStyleProvider chatStyle;
     private final PaperChatFilter chatFilter;
+    private PaperNetworkMentions mentions;
 
     PaperNetworkChat(
         JavaPlugin plugin,
@@ -27,24 +28,43 @@ final class PaperNetworkChat {
         plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, CHANNEL);
     }
 
+    void setMentions(PaperNetworkMentions mentions) {
+        this.mentions = mentions;
+    }
+
     void shout(Player player, String message) {
-        String value = chatFilter.filter(message == null ? "" : message.strip());
         if (!player.hasPermission("cctsystem.shout")) {
             player.sendMessage(messages.component("commands.no-permission"));
             return;
         }
+        var mentionNames = new java.util.LinkedHashMap<String, String>(
+            mentions == null ? java.util.Map.of() : mentions.publicNames()
+        );
+        if (PaperChatMention.canMentionAll(player)) {
+            mentionNames.putIfAbsent(
+                cn.cctstudio.cctsystem.bridge.NetworkMention.ALL_TOKEN_TEXT,
+                cn.cctstudio.cctsystem.bridge.NetworkMention.ALL_TOKEN_TEXT
+            );
+        }
+        String value = chatFilter.filterShout(player, message == null ? "" : message.strip(), mentionNames);
         if (value.isEmpty() || value.length() > MAX_MESSAGE_LENGTH) {
             player.sendMessage(messages.component("chat.shout-usage"));
             return;
         }
         try {
+            var shout = chatStyle.format(player, value);
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (DataOutputStream output = new DataOutputStream(bytes)) {
                 output.writeUTF("SHOUT_V2");
-                output.writeUTF(chatStyle.format(player, value));
+                output.writeUTF(shout.legacy());
                 output.writeUTF(messages.raw(
                     "chat.shout-cooldown", "&c全服喊话冷却中，请等待 &e{seconds} 秒"
                 ));
+                output.writeShort(shout.identityStart());
+                output.writeShort(shout.identityEnd());
+                output.writeUTF(shout.sender());
+                output.writeShort(shout.messageStart());
+                output.writeShort(shout.messageEnd());
             }
             player.sendPluginMessage(plugin, CHANNEL, bytes.toByteArray());
         } catch (IOException exception) {

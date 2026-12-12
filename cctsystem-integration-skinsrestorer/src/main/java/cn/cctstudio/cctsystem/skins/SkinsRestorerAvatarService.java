@@ -54,7 +54,7 @@ final class SkinsRestorerAvatarService implements SkinAvatarService {
     public CompletionStage<SkinAvatar> avatar(UUID playerUuid, String playerName) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                TextureReference texture = resolveTexture(playerUuid, playerName);
+                TextureReference texture = resolveTexture(playerUuid, playerName,null);
                 String hash = texture.hash();
                 byte[] cached = cache.get(hash);
                 if (cached != null) {
@@ -81,7 +81,15 @@ final class SkinsRestorerAvatarService implements SkinAvatarService {
         }, executors.blocking());
     }
 
-    private TextureReference resolveTexture(UUID playerUuid, String playerName)
+    @Override public CompletionStage<String> head(UUID playerUuid,String playerName,UUID officialId){
+        return CompletableFuture.supplyAsync(()->{
+            try{return resolveTexture(playerUuid,playerName,officialId).hash();}
+            catch(InterruptedException ex){Thread.currentThread().interrupt();return "";}
+            catch(IOException|RuntimeException ex){return "";}
+        },executors.blocking());
+    }
+
+    private TextureReference resolveTexture(UUID playerUuid, String playerName,UUID officialId)
         throws IOException, InterruptedException {
         try {
             Optional<SkinProperty> property = skinsRestorer.getPlayerStorage()
@@ -96,7 +104,7 @@ final class SkinsRestorerAvatarService implements SkinAvatarService {
         } catch (DataRequestException | SkinAvatarException ignored) {
             // A missing or temporarily unavailable server skin falls through to the official profile.
         }
-        return officialTexture(playerName).orElseThrow(() -> new SkinAvatarException(
+        return (officialId==null?officialTexture(playerName):officialById(officialId.toString().replace("-",""))).orElseThrow(() -> new SkinAvatarException(
             "SKIN_NOT_FOUND", "Player has no active or official skin", false
         ));
     }
@@ -116,6 +124,9 @@ final class SkinsRestorerAvatarService implements SkinAvatarService {
         if (!profileId.matches("[0-9a-fA-F]{32}")) {
             return Optional.empty();
         }
+        return officialById(profileId);
+    }
+    private Optional<TextureReference> officialById(String profileId) throws IOException,InterruptedException {
         JsonNode session = readJson(URI.create(
             "https://sessionserver.mojang.com/session/minecraft/profile/" + profileId
         ), "sessionserver.mojang.com");

@@ -11,7 +11,7 @@ title-server: "lobby"
 
 titles:
   enabled: true
-  show-returning: true
+  show-returning: false
   title: "&a&l正版身份验证成功"
   first-subtitle: "&6感谢支持 Minecraft 正版，专属奖励已发放！"
   returning-subtitle: "&6欢迎回来，感谢支持 Minecraft 正版！"

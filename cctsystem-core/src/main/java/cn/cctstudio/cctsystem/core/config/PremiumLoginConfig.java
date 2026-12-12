@@ -1,5 +1,7 @@
 package cn.cctstudio.cctsystem.core.config;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
@@ -33,6 +35,29 @@ public record PremiumLoginConfig(
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
             .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
             .readValue(path.toFile(), PremiumLoginConfig.class);
+    }
+
+    @JsonCreator
+    static PremiumLoginConfig fromYaml(
+        @JsonProperty("enabled") boolean enabled,
+        @JsonProperty("signing-key") String signingKey,
+        @JsonProperty("login-server") String loginServer,
+        @JsonProperty("reward-server") String rewardServer,
+        @JsonProperty("title-server") String titleServer,
+        @JsonProperty("titles") Titles titles,
+        @JsonProperty("rewards") Rewards rewards,
+        @JsonProperty("require-social-binding") Boolean requireSocialBinding
+    ) {
+        return new PremiumLoginConfig(
+            enabled,
+            signingKey,
+            loginServer,
+            rewardServer,
+            titleServer,
+            titles,
+            rewards,
+            Boolean.TRUE.equals(requireSocialBinding)
+        );
     }
 
     public PremiumLoginConfig {

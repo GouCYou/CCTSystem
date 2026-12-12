@@ -81,13 +81,22 @@ final class VelocityLagCompensation {
             polling.set(false);
             if (failure != null) return;
             for (var mail : notices) {
-                String rewards = mail.draft().rewards().stream().map(PlayerMailbox.Reward::display)
-                    .collect(Collectors.joining("、"));
+                String message = noticeMessage(mail.draft().rewards());
                 proxy.getPlayer(mail.playerUuid()).ifPresent(player -> player.sendMessage(
-                    Component.text("网络波动补偿已发放 · " + rewards, NamedTextColor.GREEN)
+                    Component.text(message, NamedTextColor.GREEN)
                 ));
             }
         });
+    }
+
+    static String noticeMessage(List<PlayerMailbox.Reward> rewards) {
+        if (rewards == null || rewards.isEmpty()) {
+            return "网络波动补偿已发放";
+        }
+        String summary = rewards.stream()
+            .map(PlayerMailbox.Reward::display)
+            .collect(Collectors.joining("、"));
+        return "网络波动补偿已发放，" + summary + "已到账";
     }
 
     private LagSettings defaults() throws IOException {

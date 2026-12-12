@@ -188,6 +188,7 @@ final class PaperVanishService implements Listener {
         BossBar bar = bossBars.remove(event.getPlayer().getUniqueId());
         if (bar != null) player.hideBossBar(bar);
         clearNightVision(player);
+        player.removeMetadata("vanished", plugin);
         vanished.remove(player.getUniqueId());
         playtimeSnapshots.remove(player.getUniqueId());
     }
@@ -349,6 +350,7 @@ final class PaperVanishService implements Listener {
     private void apply(Player player, boolean enabled, boolean notify) {
         if (enabled) {
             vanished.add(player.getUniqueId());
+            player.setMetadata("vanished", new org.bukkit.metadata.FixedMetadataValue(plugin, true));
             if (!settings.afkCommands()) cmiAfk.leaveAfkSilently(player);
             for (Player viewer : plugin.getServer().getOnlinePlayers()) hideFrom(viewer, player);
             showBossBar(player, false);
@@ -362,6 +364,7 @@ final class PaperVanishService implements Listener {
             }
         } else {
             vanished.remove(player.getUniqueId());
+            player.removeMetadata("vanished", plugin);
             for (Player viewer : plugin.getServer().getOnlinePlayers()) {
                 viewer.showPlayer(plugin, player);
             }

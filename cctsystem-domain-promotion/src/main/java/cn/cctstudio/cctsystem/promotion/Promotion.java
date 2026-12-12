@@ -28,6 +28,6 @@ public record Promotion(
     }
 
     public boolean active() {
-        return promotionId != null && percentOffBps > 0;
+        return (promotionId != null || "BINDING".equals(status)) && percentOffBps > 0;
     }
 }

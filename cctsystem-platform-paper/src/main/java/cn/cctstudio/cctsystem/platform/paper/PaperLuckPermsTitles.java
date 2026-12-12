@@ -18,6 +18,10 @@ final class PaperLuckPermsTitles {
         this.luckPerms = luckPerms;
     }
 
+    String memberRank(java.util.UUID id) {
+        return RankGate.live(luckPerms==null?null:luckPerms.getUserManager().getUser(id));
+    }
+
     Component playerTitle(Player player) {
         return parse(rawPlayerTitle(player), "-");
     }
@@ -25,13 +29,13 @@ final class PaperLuckPermsTitles {
     Component playerIdentity(Player player) {
         String raw = rawPlayerTitle(player);
         String formatting = raw == null ? "" : raw.replace('§', '&').trim();
-        String suffix = suffixLegacy(player).strip();
+
         if (formatting.isBlank() || plain(formatting).isBlank()) {
             return LEGACY.deserialize((formatting.isBlank() ? "&7" : formatting)
-                + player.getName() + suffixPart(suffix));
+                + player.getName());
         }
         String prefix = normalized(raw, "-");
-        return LEGACY.deserialize(prefix + " " + player.getName() + suffixPart(suffix));
+        return LEGACY.deserialize(prefix + " " + player.getName());
     }
 
     String playerIdentityLegacy(Player player) {
@@ -43,15 +47,14 @@ final class PaperLuckPermsTitles {
             ? null
             : luckPerms.getGroupManager().getGroup(groupName);
         String prefix = group == null ? null : group.getCachedData().getMetaData().getPrefix();
-        String suffix = group == null ? null : group.getCachedData().getMetaData().getSuffix();
+
         String formatting = prefix == null ? "" : prefix.replace('§', '&').trim();
-        String normalizedSuffix = suffix == null ? "" : suffix.replace('§', '&').trim();
+
         if (formatting.isBlank() || plain(formatting).isBlank()) {
             return LEGACY.deserialize((formatting.isBlank() ? "&7" : formatting)
-                + playerName + suffixPart(normalizedSuffix));
+                + playerName);
         }
-        return LEGACY.deserialize(normalized(prefix, "-") + " " + playerName
-            + suffixPart(normalizedSuffix));
+        return LEGACY.deserialize(normalized(prefix, "-") + " " + playerName);
     }
 
     String rankIdentityLegacy(String groupName, String playerName) {
@@ -75,7 +78,7 @@ final class PaperLuckPermsTitles {
 
     String suffixLegacy(Player player) {
         User user = luckPerms == null ? null : luckPerms.getUserManager().getUser(player.getUniqueId());
-        return legacyOrEmpty(user == null ? null : user.getCachedData().getMetaData().getSuffix());
+        return legacyOrEmpty(user == null ? null : user.getCachedData().getMetaData().getSuffix()) + CommunityMenus.tags.getOrDefault(player.getUniqueId(),"");
     }
 
     String suffixLegacy(String groupName) {
@@ -139,7 +142,4 @@ final class PaperLuckPermsTitles {
         return value == null ? "" : value.replace('§', '&');
     }
 
-    private static String suffixPart(String suffix) {
-        return suffix == null || plain(suffix).isBlank() ? "" : " " + suffix.strip();
-    }
 }

@@ -103,6 +103,40 @@ final class VelocityPremiumLogin implements SimpleCommand {
         }
     }
 
+    @Override
+    public java.util.List<String> suggest(Invocation invocation) {
+        String[] arguments = invocation.arguments();
+        if (invocation.source() instanceof ConsoleCommandSource) {
+            if (arguments.length == 0) {
+                return java.util.List.of("password");
+            }
+            if (arguments.length == 1) {
+                String prefix = arguments[0].toLowerCase(Locale.ROOT);
+                return "password".startsWith(prefix) ? java.util.List.of("password") : java.util.List.of();
+            }
+            if (arguments.length == 2 && arguments[0].equalsIgnoreCase("password")) {
+                String prefix = arguments[1].toLowerCase(Locale.ROOT);
+                return proxy.getAllPlayers().stream()
+                    .map(Player::getUsername)
+                    .filter(PremiumLoginProof::isJavaName)
+                    .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(prefix))
+                    .sorted(String.CASE_INSENSITIVE_ORDER)
+                    .toList();
+            }
+            return java.util.List.of();
+        }
+        if (invocation.source() instanceof Player) {
+            if (arguments.length == 0) {
+                return java.util.List.of("unbind");
+            }
+            if (arguments.length == 1) {
+                String prefix = arguments[0].toLowerCase(Locale.ROOT);
+                return "unbind".startsWith(prefix) ? java.util.List.of("unbind") : java.util.List.of();
+            }
+        }
+        return java.util.List.of();
+    }
+
     private void suggestUnlink(Player player) {
         Instant now = Instant.now();
         unlinkPrompts.values().removeIf(prompt -> !prompt.expiresAt().isAfter(now));

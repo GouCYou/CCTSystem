@@ -75,7 +75,7 @@ public final class MembershipRuntimeModule implements CctModule {
                         managedGroups,
                         true,
                         worker::trigger
-                    )
+                    ).policies(context.config().membership().tiers())
                 );
                 projectionWorker = worker;
                 worker.start();

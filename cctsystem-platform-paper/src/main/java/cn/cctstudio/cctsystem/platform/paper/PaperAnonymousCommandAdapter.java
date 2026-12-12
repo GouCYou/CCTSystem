@@ -16,8 +16,8 @@ import org.bukkit.event.server.TabCompleteEvent;
 /** Prevents command suggestions from exposing real names and resolves nicknames back to targets. */
 final class PaperAnonymousCommandAdapter implements Listener {
     private static final Set<String> TARGET_COMMANDS = Set.of(
-        "tpa", "tpahere", "msg", "tell", "w", "whisper", "pm", "m", "pay",
-        "trade", "duel", "ignore", "unignore", "seen", "invsee", "enderchest"
+        "tpa", "tphere", "tpahere", "msg", "tell", "w", "whisper", "pm", "m", "pay",
+        "tp", "teleport", "trade", "duel", "ignore", "unignore", "seen", "invsee", "enderchest"
     );
 
     private final PaperNicknameService nicknames;
@@ -50,10 +50,21 @@ final class PaperAnonymousCommandAdapter implements Listener {
         } else if (!TARGET_COMMANDS.contains(command)) {
             return;
         }
-        String target = nicknames.commandTarget(parts[targetIndex]);
-        if (target.equals(parts[targetIndex])) return;
-        parts[targetIndex] = target;
-        event.setMessage(String.join(" ", parts));
+        String original = parts[targetIndex];
+        boolean teleport = "tp".equals(command) || "teleport".equals(command);
+        if ("cmi".equals(command)) {
+            String subcommand = commandName(parts[1]);
+            teleport = "tp".equals(subcommand) || "teleport".equals(subcommand);
+        }
+        int arguments = parts.length - targetIndex;
+        if (!teleport || arguments != 3 && arguments != 5) {
+            parts[targetIndex] = nicknames.commandTarget(original);
+        }
+        if (teleport && arguments == 2) {
+            parts[targetIndex + 1] = nicknames.commandTarget(parts[targetIndex + 1]);
+        }
+        String updated = String.join(" ", parts);
+        if (!updated.equals(event.getMessage())) event.setMessage(updated);
     }
 
     private List<String> publicCompletions(List<String> completions) {

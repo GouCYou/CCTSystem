@@ -39,6 +39,7 @@ final class PaperChatFilter implements Listener {
     private final Executor executor;
     private final String serverId;
     private final JavaPlugin plugin;
+    private volatile PaperChatMention mentions;
     private static final ObjectMapper JSON = new ObjectMapper();
 
     PaperChatFilter(JavaPlugin plugin, CctLogger logger, ProviderRegistry providers, Executor executor, String serverId) {
@@ -55,8 +56,14 @@ final class PaperChatFilter implements Listener {
 
     ReloadingChatFilter rules() { return filter; }
 
-    String filter(String value) {
-        return filter.filter(value);
+    void setMentions(PaperChatMention mentions) {
+        this.mentions = mentions;
+    }
+
+    String filterShout(Player player, String value, java.util.Map<String, String> publicNames) {
+        var result = PaperChatMention.filterPreservingMentions(value, publicNames, filter::analyze);
+        record(player, "COMMAND", "/shout " + value, result);
+        return result.filtered();
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -64,7 +71,12 @@ final class PaperChatFilter implements Listener {
         if (!acquire(event.getPlayer())) { event.setCancelled(true); return; }
         Component original = event.message();
         String raw = PLAIN.serialize(original);
-        ReloadingChatFilter.Result result = filter.analyze(raw);
+        PaperChatMention activeMentions = this.mentions;
+        ReloadingChatFilter.Result result = (activeMentions != null && raw.indexOf('@') >= 0)
+            ? PaperChatMention.filterPreservingMentions(
+                raw, activeMentions.visibleMentionNames(event.getPlayer()), filter::analyze
+            )
+            : filter.analyze(raw);
         record(event.getPlayer(), "CHAT", raw, result);
         Component filtered = result.filtered().equals(raw) ? original : Component.text(result.filtered());
         if (filtered != original) event.message(filtered);
@@ -74,6 +86,7 @@ final class PaperChatFilter implements Listener {
     public void onCommand(PlayerCommandPreprocessEvent event) {
         String original = event.getMessage();
         if (filter.isChatCommand(original) && !acquire(event.getPlayer())) { event.setCancelled(true); return; }
+        if (PaperNetworkMentions.isShoutCommand(original)) return;
         ReloadingChatFilter.Result result = filter.analyzeCommand(original);
         record(event.getPlayer(), "COMMAND", original, result);
         String filtered = result.filtered();

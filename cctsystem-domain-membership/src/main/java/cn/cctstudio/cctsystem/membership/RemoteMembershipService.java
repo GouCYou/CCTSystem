@@ -84,6 +84,7 @@ final class RemoteMembershipService implements MembershipService {
         payload.put("upgradeMode", request.upgradeMode().name());
         payload.put("origin", request.origin());
         payload.put("discountCode", request.discountCode());
+        if(request.confirmedPrice()!=null)payload.put("confirmedPrice", request.confirmedPrice());
         return call(Capability.MEMBERSHIP_MUTATE, MembershipRpcModule.PURCHASE_OPERATION,
             payload, request.idempotencyKey(), RemoteMembershipService::order);
     }

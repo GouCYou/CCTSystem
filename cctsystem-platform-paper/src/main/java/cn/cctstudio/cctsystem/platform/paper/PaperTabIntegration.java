@@ -1,6 +1,10 @@
 package cn.cctstudio.cctsystem.platform.paper;
 
 import cn.cctstudio.cctsystem.core.logging.CctLogger;
+import com.destroystokyo.paper.profile.ProfileProperty;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.util.UUID;
 import org.bukkit.entity.Player;
@@ -139,10 +143,14 @@ final class PaperTabIntegration {
         this.sortingForceTeamName = foundSortingForceTeamName;
         this.sortingOriginalTeamName = foundSortingOriginalTeamName;
         this.sortingForcedTeamName = foundSortingForcedTeamName;
+        plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, PaperNetworkChat.CHANNEL);
     }
 
     boolean apply(Player player, String nickname, String rankPrefix, String rankSuffix) {
-        if (api == null) return true;
+        if (api == null) {
+            sendTabApply(player, nickname, rankPrefix, rankSuffix, null, null);
+            return true;
+        }
         try {
             Object tabPlayer = getPlayer.invoke(api, player.getUniqueId());
             if (tabPlayer == null || !Boolean.TRUE.equals(isLoaded.invoke(tabPlayer))) return false;
@@ -172,8 +180,22 @@ final class PaperTabIntegration {
         }
     }
 
+    boolean applyNickname(Player player, String nickname, String rankPrefix, String rankSuffix,
+                          int titleWeight, ProfileProperty skin) {
+        if (api == null) {
+            sendTabApply(player, nickname, rankPrefix, rankSuffix, titleWeight, skin);
+            return true;
+        }
+        if (!apply(player, nickname, rankPrefix, rankSuffix)) return false;
+        forceSort(player, titleWeight);
+        return true;
+    }
+
     void restore(Player player) {
-        if (api == null) return;
+        if (api == null) {
+            sendTabRestore(player);
+            return;
+        }
         try {
             Object tabPlayer = getPlayer.invoke(api, player.getUniqueId());
             if (tabPlayer == null || !Boolean.TRUE.equals(isLoaded.invoke(tabPlayer))) return;
@@ -190,7 +212,11 @@ final class PaperTabIntegration {
     }
 
     void forceSort(Player player, int titleWeight) {
-        if (api == null || sorting == null) return;
+        if (api == null) {
+            sendTabForceSort(player, titleWeight);
+            return;
+        }
+        if (sorting == null) return;
         applyForcedSort(player, titleWeight);
         // apply() temporarily refreshes TAB's team and restores its prior override after
         // two ticks. Reassert the selected title order after that refresh completes.
@@ -241,6 +267,55 @@ final class PaperTabIntegration {
                 logOnce("Unable to release TAB sorting refresh", exception);
             }
         }, 2L);
+    }
+
+    private void sendTabApply(Player player, String nickname, String rankPrefix, String rankSuffix,
+                              Integer titleWeight, ProfileProperty skin) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (DataOutputStream output = new DataOutputStream(bytes)) {
+                output.writeUTF("TAB_APPLY");
+                output.writeUTF(player.getUniqueId().toString());
+                output.writeUTF(nickname == null ? player.getName() : nickname);
+                output.writeUTF(rankPrefix == null ? "" : rankPrefix);
+                output.writeUTF(rankSuffix == null ? "" : rankSuffix);
+                if (titleWeight != null) {
+                    output.writeInt(titleWeight);
+                    output.writeUTF(skin == null ? "" : skin.getValue());
+                    output.writeUTF(skin == null || skin.getSignature() == null ? "" : skin.getSignature());
+                }
+            }
+            player.sendPluginMessage(plugin, PaperNetworkChat.CHANNEL, bytes.toByteArray());
+        } catch (IOException exception) {
+            logOnce("Unable to forward TAB identity update to Velocity", exception);
+        }
+    }
+
+    private void sendTabRestore(Player player) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (DataOutputStream output = new DataOutputStream(bytes)) {
+                output.writeUTF("TAB_RESTORE");
+                output.writeUTF(player.getUniqueId().toString());
+            }
+            player.sendPluginMessage(plugin, PaperNetworkChat.CHANNEL, bytes.toByteArray());
+        } catch (IOException exception) {
+            logOnce("Unable to forward TAB restore to Velocity", exception);
+        }
+    }
+
+    private void sendTabForceSort(Player player, int titleWeight) {
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (DataOutputStream output = new DataOutputStream(bytes)) {
+                output.writeUTF("TAB_FORCE_SORT");
+                output.writeUTF(player.getUniqueId().toString());
+                output.writeInt(titleWeight);
+            }
+            player.sendPluginMessage(plugin, PaperNetworkChat.CHANNEL, bytes.toByteArray());
+        } catch (IOException exception) {
+            logOnce("Unable to forward TAB sort update to Velocity", exception);
+        }
     }
 
     private static String value(Object value) {

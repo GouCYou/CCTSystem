@@ -46,6 +46,10 @@ membership:
       priority: 100
       luck-perms-group: vip
       duration-days: 30
+      binding-required: true
+      allow-temporary: false
+      binding-offers:
+        - {enabled: false, provider: any, off-bps: 2000, start: null, end: null}
       price-points: 100
       upgrade-credit-rate-bps: 8000
       display-material: GOLD_INGOT
@@ -56,6 +60,10 @@ membership:
       priority: 200
       luck-perms-group: vipp
       duration-days: 30
+      binding-required: true
+      allow-temporary: false
+      binding-offers:
+        - {enabled: false, provider: any, off-bps: 2000, start: null, end: null}
       price-points: 200
       upgrade-credit-rate-bps: 8000
       display-material: DIAMOND
@@ -66,6 +74,10 @@ membership:
       priority: 300
       luck-perms-group: mvp
       duration-days: 30
+      binding-required: true
+      allow-temporary: false
+      binding-offers:
+        - {enabled: false, provider: any, off-bps: 2000, start: null, end: null}
       price-points: 400
       upgrade-credit-rate-bps: 8000
       display-material: EMERALD
@@ -76,10 +88,14 @@ membership:
       priority: 400
       luck-perms-group: mvpp
       duration-days: 30
+      binding-required: true
+      allow-temporary: false
+      binding-offers:
+        - {enabled: false, provider: any, off-bps: 2000, start: null, end: null}
       price-points: 800
       upgrade-credit-rate-bps: 8000
       display-material: NETHER_STAR
-      benefits: [包含MVP全部权益, 箱子商店数量 30 个, 2.0 倍金钱获取, 20 个领地，最大 1000×1000, 创造服 5 个地皮, 5 只宠物，3.0 倍升级, 最大范围生物捕捉, 无限飞行, 骑乘装饰宠物, 彩色宠物名, 匿名功能]
+      benefits: [包含MVP全部权益, 箱子商店数量 30 个, 2.0 倍金钱获取, 20 个领地，最大 1000×1000, 创造服 5 个地皮, 5 只宠物，3.0 倍升级, 最大范围生物捕捉, 无限飞行, 骑乘装饰宠物, 彩色宠物名, 神秘宝库一键多开]
       enabled: true
 
 promotion:

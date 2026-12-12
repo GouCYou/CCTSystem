@@ -1,41 +1,13 @@
-rows: 4
+rows: 6
 title-key: menus.personal.title
-
-fill:
-  enabled: false
-  material: AIR
-  slots: []
-
 items:
-  profile:
-    slot: 4
-    material: PLAYER_HEAD
-    action: PROFILE
-  membership:
-    slot: 11
-    material: NETHER_STAR
-    action: OPEN_MEMBERSHIP
-  exchange:
-    slot: 13
-    material: EMERALD
-    action: OPEN_EXCHANGE
-  redeem:
-    slot: 15
-    material: NAME_TAG
-    action: REDEEM_HINT
-  prefix:
-    slot: 20
-    material: ANVIL
-    action: OPEN_PREFIX
-  nickname:
-    slot: 22
-    material: ENDER_EYE
-    action: OPEN_NICKNAME
-  mail:
-    slot: 24
-    material: WRITABLE_BOOK
-    action: OPEN_MAIL
-  close:
-    slot: 8
-    material: BARRIER
-    action: CLOSE
+  profile: {slot: 22, material: PLAYER_HEAD, action: PROFILE}
+  close: {slot: 20, material: DARK_OAK_DOOR, action: CLOSE}
+  membership: {slot: 21, material: NETHER_STAR, action: OPEN_MEMBERSHIP}
+  mail: {slot: 23, material: PAPER, action: OPEN_MAIL}
+  prefix: {slot: 30, material: LEATHER_CHESTPLATE, action: OPEN_PREFIX}
+  exchange: {slot: 31, material: DIAMOND, action: OPEN_EXCHANGE}
+  redeem: {slot: 32, material: ENCHANTED_BOOK, action: REDEEM_HINT}
+  mention: {slot: 24, material: COMPARATOR, action: OPEN_MENTION}
+  nickname: {slot: 40, material: ANVIL, action: OPEN_NICKNAME}
+  store: {slot: 49, material: GOLD_INGOT, action: STORE}

@@ -39,7 +39,12 @@ final class MigrationRunner {
         new Migration(18, "java_login_rewards", "/db/migration/V18__java_login_rewards.sql"),
         new Migration(19, "mail_and_lag_compensation", "/db/migration/V19__mail_and_lag_compensation.sql"),
         new Migration(20, "mail_read_state", "/db/migration/V20__mail_read_state.sql"),
-        new Migration(21, "java_binding_unlinked_at", "/db/migration/V21__java_binding_unlinked_at.sql")
+        new Migration(21, "java_binding_unlinked_at", "/db/migration/V21__java_binding_unlinked_at.sql"),
+        new Migration(22, "mention_colors", "/db/migration/V22__mention_colors.sql"),
+        new Migration(23, "community", "/db/migration/V23__community.sql"),
+        new Migration(24, "guild_profile", "/db/migration/V24__guild_profile.sql"),
+        new Migration(25, "friend_requests", "/db/migration/V25__friend_requests.sql"),
+        new Migration(26, "presence_title", "/db/migration/V26__presence_title.sql")
     );
 
     private final DataSource dataSource;

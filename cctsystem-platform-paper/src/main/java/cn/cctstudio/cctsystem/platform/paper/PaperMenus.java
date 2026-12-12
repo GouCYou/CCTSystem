@@ -46,11 +46,14 @@ final class PaperMenus {
     private MenuDefinition load(String id) {
         File file = new File(plugin.getDataFolder(), "menus/" + id + ".yml");
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+        if (id.equals("personal") && yaml.getInt("rows") != 6) yaml = new YamlConfiguration();
         try (InputStream input = PaperMenus.class.getResourceAsStream("/menus/" + id + ".yml")) {
             if (input != null) {
-                yaml.setDefaults(YamlConfiguration.loadConfiguration(
+                var bundled=YamlConfiguration.loadConfiguration(
                     new InputStreamReader(input, StandardCharsets.UTF_8)
-                ));
+                );
+                if (id.equals("personal") && !yaml.isSet("items.store")) yaml=bundled;
+                else yaml.setDefaults(bundled);
             }
         } catch (java.io.IOException ignored) {
             // Keep the installed menu authoritative; bundled values only fill new keys.
@@ -71,6 +74,7 @@ final class PaperMenus {
         if (section != null) {
             for (String itemId : section.getKeys(false)) {
                 if (id.equals("personal") && itemId.equals("mail") && !yaml.isSet("items.mail")) continue;
+                if (id.equals("personal") && itemId.equals("mention") && !yaml.isSet("items.mention")) continue;
                 String base = "items." + itemId + ".";
                 int slot = yaml.getInt(base + "slot", -1);
                 if (slot < 0 || slot >= size) {
@@ -100,6 +104,16 @@ final class PaperMenus {
                 int slot = Math.floorMod(preferred + offset, size);
                 if (items.values().stream().noneMatch(item -> item.slot() == slot)) {
                     items.put("mail", new MenuItemDefinition("mail", slot, "WRITABLE_BOOK", "OPEN_MAIL", ""));
+                    break;
+                }
+            }
+        }
+        if (id.equals("personal") && !items.containsKey("mention")) {
+            int preferred = yaml.getInt("items.mention.slot", 31);
+            for (int offset = 0; offset < size; offset++) {
+                int slot = Math.floorMod(preferred + offset, size);
+                if (items.values().stream().noneMatch(item -> item.slot() == slot)) {
+                    items.put("mention", new MenuItemDefinition("mention", slot, "GLOW_INK_SAC", "OPEN_MENTION", ""));
                     break;
                 }
             }

@@ -102,11 +102,16 @@ final class PaperTitleService implements Listener, AutoCloseable {
         this.nicknames = nicknames;
     }
 
-    boolean command(Player player, String[] arguments) {
-        if (!isStaff(player)) {
-            player.sendMessage(messages.component("titles.staff-only"));
-            return true;
+    private volatile Map<String,String> storeRanks=Map.of();
+    void setStoreRanks(CommunityMenus menu){
+        Map<String,String> rules=new java.util.HashMap<>();
+        for(String section:menu.keys("sections")){
+            String path="sections."+section+".products.";
+            for(String id:menu.keys(path))rules.put(section+"."+id,menu.requiredRank(path+id+"."));
         }
+        storeRanks=Map.copyOf(rules);
+    }
+    boolean command(Player player, String[] arguments) {
         if (arguments.length == 0) {
             open(player);
             return true;
@@ -132,7 +137,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
                 || plain(candidate.displayName()).equalsIgnoreCase(plain(arguments[1])))
             .findFirst();
         if (choice.isEmpty()) {
-            player.sendMessage(messages.component("titles.not-available"));
+            player.sendMessage(messages.component(type == AffixType.PREFIX ? "commands.no-permission" : "titles.not-available"));
             return true;
         }
         select(player, choice.orElseThrow());
@@ -141,14 +146,14 @@ final class PaperTitleService implements Listener, AutoCloseable {
 
     List<String> completions(Player player) {
         TitleState state = states.get(player.getUniqueId());
-        if (!isStaff(player) || state == null) return List.of();
+        if (state == null) return List.of();
         return List.of("prefix", "suffix");
     }
 
     List<String> completions(Player player, String typeName) {
         TitleState state = states.get(player.getUniqueId());
         AffixType type = AffixType.from(typeName);
-        if (!isStaff(player) || state == null || type == null) return List.of();
+        if (state == null || type == null) return List.of();
         return choices(player, state, type).stream().map(TitleChoice::key).toList();
     }
 
@@ -180,6 +185,11 @@ final class PaperTitleService implements Listener, AutoCloseable {
             player.sendMessage(messages.component("titles.loading"));
             return;
         }
+        if (type == AffixType.PREFIX && !isStaff(player)
+            && state.personal(type).stream().noneMatch(t -> !t.expired())) {
+            player.sendMessage(messages.component("commands.no-permission"));
+            return;
+        }
         List<TitleChoice> choices = choices(player, state, type);
         TitleHolder holder = new TitleHolder(choices, state.selection(type), type);
         holder.inventory = plugin.getServer().createInventory(
@@ -208,7 +218,14 @@ final class PaperTitleService implements Listener, AutoCloseable {
                         : choice.expiresAt().toString()
                 )));
             }
-            lore.add(messages.component(choice.key().equals(state.selection(type))
+            if(choice.personal()){
+                state.personal(type).stream().filter(t->choice.key().equals("personal:"+t.id()))
+                    .filter(t->!RankGate.allows("default",t.requiredRank())).findFirst()
+                    .ifPresent(t->lore.add(CommunityMenus.text("&7需要 "+RankGate.label(t.requiredRank())+" &7！")));
+            }
+            boolean locked=choice.personal()&&state.personal(type).stream()
+                .filter(t->choice.key().equals("personal:"+t.id())).anyMatch(t->!RankGate.allows(titles.memberRank(player.getUniqueId()),t.requiredRank()));
+            lore.add(locked?CommunityMenus.text("&c当前不可佩戴"):messages.component(choice.key().equals(state.selection(type))
                 ? "titles.selected" : "titles.click-select"));
             meta.lore(lore.stream().map(line -> line.decoration(
                 net.kyori.adventure.text.format.TextDecoration.ITALIC, false
@@ -306,18 +323,25 @@ final class PaperTitleService implements Listener, AutoCloseable {
 
     private void select(Player player, TitleChoice choice) {
         TitleState available = states.get(player.getUniqueId());
-        if (!isStaff(player) || available == null
+        if (available == null
             || choices(player, available, choice.type()).stream()
                 .noneMatch(candidate -> candidate.key().equals(choice.key()))) {
-            player.sendMessage(messages.component("titles.not-available"));
+            player.sendMessage(messages.component(choice.type()==AffixType.PREFIX ? "commands.no-permission" : "titles.not-available"));
             return;
+        }
+        if(choice.personal()&&available.personal(choice.type()).stream()
+            .filter(t->choice.key().equals("personal:"+t.id())).noneMatch(t->RankGate.allows(titles.memberRank(player.getUniqueId()),t.requiredRank()))){
+            player.sendMessage(choice.type()==AffixType.PREFIX ? messages.component("commands.no-permission") : CommunityMenus.text("&c当前会员等级无法佩戴此称号。"));return;
         }
         player.closeInventory();
         player.sendMessage(messages.component("titles.saving"));
         CompletableFuture.runAsync(
-            () -> saveSelection(player.getUniqueId(), choice.type(), choice.key()), blockingExecutor
+            () -> {
+                if(choice.key().equals("builtin:auto"))deleteSelection(player.getUniqueId(),choice.type());
+                else saveSelection(player.getUniqueId(), choice.type(), choice.key());
+            }, blockingExecutor
         ).thenCompose(ignored -> applyLuckPerms(player.getUniqueId(), choice.type(),
-            choice.type() == AffixType.SUFFIX && choice.value().isBlank()
+            choice.key().equals("builtin:auto")?null:choice.type() == AffixType.SUFFIX && choice.value().isBlank()
                 ? "&r" : choice.value()))
             .whenComplete((ignored, failure) -> main(() -> {
                 if (!player.isOnline()) return;
@@ -432,7 +456,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
         if (key != null && key.startsWith("personal:")) {
             String id = key.substring("personal:".length());
             for (PersonalTitle title : state.personal(type)) {
-                if (title.id().toString().equalsIgnoreCase(id) && !title.expired()) {
+                if (title.id().toString().equalsIgnoreCase(id) && !title.expired() && RankGate.allows(RankGate.live(user),title.requiredRank())) {
                     return personalChoice(title);
                 }
             }
@@ -458,8 +482,9 @@ final class PaperTitleService implements Listener, AutoCloseable {
         int ceiling = weight(titles.primaryGroup(player));
         List<TitleChoice> result = new ArrayList<>();
         if (type == AffixType.PREFIX) {
+            if(!isStaff(player))result.add(new TitleChoice(AffixType.PREFIX,"builtin:auto","","&a使用当前身份",ceiling,false,null,false));
             for (String group : BUILT_INS) {
-                if (weight(group) <= ceiling) result.add(builtInChoice(group, true));
+                if (isStaff(player)&&weight(group)<=ceiling) result.add(builtInChoice(group, true));
             }
         } else {
             result.add(emptySuffix(true));
@@ -490,7 +515,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
         if (nicknames != null && nicknames.anonymous(player)) return;
         Component identity = titles.playerIdentity(player);
         player.displayName(identity);
-        player.playerListName(identity);
+        player.playerListName(identity.append(LEGACY.deserialize(titles.suffixLegacy(player))));
         tab.apply(player, player.getName(), titles.prefixLegacy(player), titles.suffixLegacy(player));
         tab.forceSort(player,
             Math.min(prefix.sortWeight(), weight(titles.primaryGroup(player))));
@@ -505,7 +530,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
             String key = state.selection(type);
             if (key != null && key.startsWith("personal:")) {
                 for (PersonalTitle title : state.personal(type)) {
-                    if (!title.expired() && key.equalsIgnoreCase("personal:" + title.id())) {
+                    if (!title.expired() && RankGate.allows(titles.memberRank(player.getUniqueId()),title.requiredRank()) && key.equalsIgnoreCase("personal:" + title.id())) {
                         return personalChoice(title);
                     }
                 }
@@ -576,14 +601,16 @@ final class PaperTitleService implements Listener, AutoCloseable {
                 cleanup.executeUpdate();
             }
             try (PreparedStatement query = connection.prepareStatement(
-                "SELECT title_id, affix_type, display_value, sort_weight, expires_at FROM cct_player_titles "
-                    + "WHERE player_uuid = ? ORDER BY created_at")) {
+                "SELECT t.title_id,t.affix_type,t.display_value,t.sort_weight,t.expires_at,o.sku FROM cct_player_titles t "
+                    + "LEFT JOIN cct_shop_orders o ON o.id=BIN_TO_UUID(t.title_id) AND o.uid=BIN_TO_UUID(t.player_uuid) "
+                    + "WHERE t.player_uuid = ? ORDER BY t.created_at")) {
                 query.setBytes(1, uuidBytes(uuid));
                 try (ResultSet result = query.executeQuery()) {
                     while (result.next()) personal.add(new PersonalTitle(
                         bytesUuid(result.getBytes(1)), AffixType.valueOf(result.getString(2)),
                         result.getString(3), result.getInt(4),
-                        result.getTimestamp(5) == null ? null : result.getTimestamp(5).toInstant()
+                        result.getTimestamp(5) == null ? null : result.getTimestamp(5).toInstant(),
+                        storeRanks.getOrDefault(java.util.Objects.toString(result.getString(6),""),"default")
                     ));
                 }
             }
@@ -717,7 +744,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
         return weight(titles.primaryGroup(player)) >= weight("helper");
     }
 
-    private void onlineReload(UUID uuid) {
+    void onlineReload(UUID uuid) {
         main(() -> {
             Player player = plugin.getServer().getPlayer(uuid);
             if (player != null && player.isOnline()) load(player, 0L);
@@ -854,7 +881,10 @@ final class PaperTitleService implements Listener, AutoCloseable {
         }
     }
 
-    record PersonalTitle(UUID id, AffixType type, String display, int sortWeight, Instant expiresAt) {
+    record PersonalTitle(UUID id, AffixType type, String display, int sortWeight, Instant expiresAt,String requiredRank) {
+        PersonalTitle(UUID id,AffixType type,String display,int sortWeight,Instant expiresAt){
+            this(id,type,display,sortWeight,expiresAt,"default");
+        }
         boolean expired() { return expiresAt != null && !expiresAt.isAfter(Instant.now()); }
     }
 
