@@ -79,6 +79,18 @@ public final class PaperBootstrap extends JavaPlugin {
             "SELECT IF(a=?,b,a) FROM cct_friends WHERE state='friends' AND (a=? OR b=?)",uid,uid,uid)
             .stream().map(row->UUID.fromString(row[0])).toList());
     }
+    public CompletionStage<java.util.Map<UUID, String>> plotDisplayNames(java.util.Collection<UUID> ids) {
+        if (community == null || ids == null || ids.isEmpty()) {
+            return CompletableFuture.completedFuture(java.util.Map.of());
+        }
+        var copy = java.util.List.copyOf(ids);
+        return community.menus.db.tx(c -> {
+            var rows = SocialDirectory.readRanksByUuid(c, copy);
+            var out = new java.util.HashMap<UUID, String>();
+            rows.forEach((uuid, row) -> out.put(uuid, community.menus.ranked(row[0], row[1], row[2])));
+            return out;
+        });
+    }
     private volatile CommunityNetwork community;
     public java.util.concurrent.CompletionStage<String> queryQq(java.util.UUID id,String command,String arg){
         return community.query(id,command,arg);
@@ -266,6 +278,10 @@ public final class PaperBootstrap extends JavaPlugin {
             titleService.setStoreRanks(membershipMenu.community);
             community=new CommunityNetwork(membershipMenu.community,vanish,nicknames,chatFilter);
             membershipMenu.community.network=community;
+            membershipMenu.community.inspect=new PlayerInspect(membershipMenu.community);
+            if(community.node.equals("survival"))new SurvivalParty(membershipMenu.community);
+            if(community.node.equals("duel")||community.node.equals("duels"))
+                membershipMenu.community.duels=DuelParty.create(membershipMenu.community);
             if (membershipMenu.community.lobby) created.providers().find(BridgeProvider.KEY)
                 .ifPresent(router -> CommunityWeb.register(router,membershipMenu.community));
             PaperMenuController menus = new PaperMenuController(
@@ -314,6 +330,7 @@ public final class PaperBootstrap extends JavaPlugin {
                     created.providers(), platformTasks, config, logger,
                     messages, menuDefinitions, titleService, mailbox
                 );
+                admin.community=membershipMenu.community;
                 admin.storeReload=membershipMenu.community::reloadStore;
                 cctAdminCommand.setExecutor(admin);
                 cctAdminCommand.setTabCompleter(admin);
