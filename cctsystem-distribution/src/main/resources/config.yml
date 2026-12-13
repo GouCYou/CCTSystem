@@ -53,7 +53,7 @@ membership:
       price-points: 100
       upgrade-credit-rate-bps: 8000
       display-material: GOLD_INGOT
-      benefits: [专属称号, 专属每日礼包 + 一次性礼包, 可开启 4 星神秘箱, 箱子商店数量 15 个, 1.2 倍金钱获取, 5 个领地，最大 300×300, 创造服 2 个地皮, 2 只宠物，1.5 倍升级, 切换 PVP 状态, 远程末影箱, 大厅飞行]
+      benefits: [专属称号, 专属每日礼包 + 一次性礼包, 4 种艾特配色, 可开启 4 星神秘箱, 箱子商店数量 15 个, 1.2 倍金钱获取, 5 个领地，最大 300×300, 创造服 2 个地皮, 2 只宠物，1.5 倍升级, 切换 PVP 状态, 远程末影箱, 大厅飞行]
       enabled: true
     - key: vip_plus
       display-name: VIP+
@@ -81,7 +81,7 @@ membership:
       price-points: 400
       upgrade-credit-rate-bps: 8000
       display-material: EMERALD
-      benefits: [包含VIP+全部权益, 可创建公会, 可开启 5 星神秘箱, 箱子商店数量 25 个, 1.8 倍金钱获取, 12 个领地，最大 600×600, 创造服 4 个地皮, 4 只宠物，2.5 倍升级, 高级生物捕捉, 每日飞行消耗 2000 点]
+      benefits: [包含VIP+全部权益, 可创建公会, 7 种艾特配色, 可开启 5 星神秘箱, 箱子商店数量 25 个, 1.8 倍金钱获取, 12 个领地，最大 600×600, 创造服 4 个地皮, 4 只宠物，2.5 倍升级, 高级生物捕捉, 每日飞行消耗 2000 点]
       enabled: true
     - key: mvp_plus
       display-name: MVP+
@@ -95,7 +95,7 @@ membership:
       price-points: 800
       upgrade-credit-rate-bps: 8000
       display-material: NETHER_STAR
-      benefits: [包含MVP全部权益, 箱子商店数量 30 个, 2.0 倍金钱获取, 20 个领地，最大 1000×1000, 创造服 5 个地皮, 5 只宠物，3.0 倍升级, 最大范围生物捕捉, 无限飞行, 骑乘装饰宠物, 彩色宠物名, 神秘宝库一键多开]
+      benefits: [包含MVP全部权益, 10 种艾特配色, 箱子商店数量 30 个, 2.0 倍金钱获取, 20 个领地，最大 1000×1000, 创造服 5 个地皮, 5 只宠物，3.0 倍升级, 最大范围生物捕捉, 无限飞行, 骑乘装饰宠物, 彩色宠物名, 神秘宝库一键多开]
       enabled: true
 
 promotion:
