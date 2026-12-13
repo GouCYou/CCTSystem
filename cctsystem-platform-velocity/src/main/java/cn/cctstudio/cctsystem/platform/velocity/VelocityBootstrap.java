@@ -9,7 +9,6 @@ import cn.cctstudio.cctsystem.contract.PlatformType;
 import cn.cctstudio.cctsystem.core.CctRuntime;
 import cn.cctstudio.cctsystem.core.config.CctConfig;
 import cn.cctstudio.cctsystem.core.config.ConfigLoader;
-import cn.cctstudio.cctsystem.core.config.MembershipTierConfig;
 import cn.cctstudio.cctsystem.core.config.PremiumLoginConfig;
 import cn.cctstudio.cctsystem.core.filter.ReloadingChatFilter;
 import cn.cctstudio.cctsystem.identity.IdentityModule;
@@ -24,6 +23,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.inject.Inject;
+import com.velocitypowered.api.command.RawCommand;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyPingEvent;
@@ -48,6 +48,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.Duration;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.HashSet;
@@ -56,6 +57,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.luckperms.api.LuckPerms;
 import net.luckperms.api.LuckPermsProvider;
@@ -112,50 +115,208 @@ public final class VelocityBootstrap {
         }, current.executors().blocking());
     }
 
-    private void forwardFriendMessage(Player sender, String arguments,boolean jump) {
-        String[] parts = jump?new String[]{arguments,""}:arguments.strip().split("\\s+", 2);
+    private enum FriendMessageCheck {
+        OK, NOT_FRIENDS, BLOCKED_BY_PREFERENCE
+    }
+
+    private boolean inLoginServer(Player player) {
+        return player.getCurrentServer()
+            .map(connection -> connection.getServerInfo().getName().equals("login"))
+            .orElse(true);
+    }
+
+    private void registerPrivateMessageCommands() {
+        var commands = proxy.getCommandManager();
+        commands.register(
+            commands.metaBuilder("msg")
+                .aliases("tell", "w", "whisper", "message", "pm", "m", "emsg", "etell", "ew", "ewhisper", "emessage", "epm", "em")
+                .plugin(this)
+                .build(),
+            new RawCommand() {
+                @Override
+                public void execute(Invocation invocation) {
+                    if (!(invocation.source() instanceof Player sender) || inLoginServer(sender)) return;
+                    forwardFriendMessage(sender, invocation.arguments(), false);
+                }
+
+                @Override
+                public List<String> suggest(Invocation invocation) {
+                    if (!(invocation.source() instanceof Player sender) || inLoginServer(sender)) return List.of();
+                    String args = invocation.arguments();
+                    if (args.contains(" ")) return List.of();
+                    String prefix = args.toLowerCase(Locale.ROOT);
+                    return proxy.getAllPlayers().stream()
+                        .filter(candidate -> !candidate.getUniqueId().equals(sender.getUniqueId()))
+                        .filter(candidate -> !vanished.contains(candidate.getUniqueId()))
+                        .filter(candidate -> !inLoginServer(candidate))
+                        .map(Player::getUsername)
+                        .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(prefix))
+                        .sorted(String.CASE_INSENSITIVE_ORDER)
+                        .toList();
+                }
+
+                @Override
+                public boolean hasPermission(Invocation invocation) {
+                    return invocation.source() instanceof Player player && !inLoginServer(player);
+                }
+            }
+        );
+        commands.register(
+            commands.metaBuilder("r")
+                .aliases("reply", "er", "ereply")
+                .plugin(this)
+                .build(),
+            new RawCommand() {
+                @Override
+                public void execute(Invocation invocation) {
+                    if (!(invocation.source() instanceof Player sender) || inLoginServer(sender)) return;
+                    replyFriendMessage(sender, invocation.arguments());
+                }
+
+                @Override
+                public boolean hasPermission(Invocation invocation) {
+                    return invocation.source() instanceof Player player && !inLoginServer(player);
+                }
+            }
+        );
+    }
+
+    private void forwardFriendMessage(Player sender, String arguments, boolean jump) {
+        String raw = arguments == null ? "" : arguments.strip();
+        if (raw.length() > 512 || raw.chars().anyMatch(Character::isISOControl)) return;
+        if (!jump && vanished.contains(sender.getUniqueId())) {
+            sender.sendMessage(LEGACY.deserialize("&e隐身状态下已禁止私聊"));
+            return;
+        }
+        String[] parts = jump ? new String[]{raw, ""} : raw.split("\\s+", 2);
         CctRuntime current = runtime;
-        if (parts.length != 2 || current == null) {
-            sender.sendMessage(Component.text("用法 /msg 好友名 消息"));
+        if (parts.length != 2 || (!jump && parts[1].isBlank()) || current == null) {
+            sender.sendMessage(LEGACY.deserialize("&e用法：/msg <好友名> <消息>"));
             return;
         }
         Player target = proxy.getPlayer(parts[0]).orElse(null);
-        if (target == null || vanished.contains(target.getUniqueId())
-            || target.getCurrentServer().map(c -> c.getServerInfo().getName().equals("login")).orElse(true)) {
-            sender.sendMessage(Component.text("好友暂时不在线。"));
+        if (target != null && target.getUniqueId().equals(sender.getUniqueId())) {
+            sender.sendMessage(LEGACY.deserialize("&c不能给自己发送私聊消息。"));
             return;
         }
-        String from = sender.getUniqueId().toString(), to = target.getUniqueId().toString();
-        String body = chatFilter == null ? parts[1] : chatFilter.filter(parts[1]);
+        if (target == null || vanished.contains(target.getUniqueId()) || inLoginServer(target)) {
+            sender.sendMessage(LEGACY.deserialize("&c该玩家当前不在线。"));
+            return;
+        }
+        deliverFriendMessage(sender, target, parts[1], jump, current);
+    }
+
+    private void replyFriendMessage(Player sender, String arguments) {
+        String raw = arguments == null ? "" : arguments.strip();
+        if (raw.length() > 512 || raw.chars().anyMatch(Character::isISOControl)) return;
+        if (vanished.contains(sender.getUniqueId())) {
+            sender.sendMessage(LEGACY.deserialize("&e隐身状态下已禁止私聊"));
+            return;
+        }
+        CctRuntime current = runtime;
+        if (raw.isBlank() || current == null) {
+            sender.sendMessage(LEGACY.deserialize("&e用法：/r <消息>"));
+            return;
+        }
+        String from = sender.getUniqueId().toString();
         CompletableFuture.supplyAsync(() -> {
             try (var c = current.providers().find(DatabaseProvider.KEY).orElseThrow().connection();
-                 var st = c.prepareStatement("SELECT 1 FROM cct_friends WHERE a=? AND b=? AND state='friends' AND NOT EXISTS (SELECT 1 FROM cct_social_preferences WHERE uid=? AND setting_id IN (3,?) AND setting_value=1)")) {
-                st.setString(1, from.compareTo(to)<0 ? from : to);
-                st.setString(2, from.compareTo(to)<0 ? to : from);
-                st.setString(3,to);
-                st.setInt(4,jump?4:2);
-                try(var r=st.executeQuery()){if(!r.next())return false;}
-                if(!jump)try(var save=c.prepareStatement("REPLACE INTO cct_last_contact VALUES(?,?)")){
-                    save.setString(1,to);save.setString(2,from);save.executeUpdate();
+                 var st = c.prepareStatement("SELECT other_id FROM cct_last_contact WHERE uid=?")) {
+                st.setString(1, from);
+                try (var r = st.executeQuery()) {
+                    return r.next() ? r.getString(1) : null;
                 }
-                return true;
             } catch (java.sql.SQLException e) {
                 throw new java.util.concurrent.CompletionException(e);
             }
-        },current.executors().blocking()).whenComplete((friends,error) -> {
-            if (error != null || !Boolean.TRUE.equals(friends) || !target.isActive() || vanished.contains(target.getUniqueId())) {
-                sender.sendMessage(Component.text("暂时无法向该玩家发送好友消息。"));
+        }, current.executors().blocking()).whenComplete((otherId, error) -> {
+            if (!sender.isActive()) return;
+            if (error != null) {
+                sender.sendMessage(LEGACY.deserialize("&c暂时无法发送好友私聊。"));
                 return;
             }
-            if(jump){
-                target.getCurrentServer().filter(sc->!sc.getServerInfo().getName().equals("login") && sender.isActive()
-                    && (nickProfiles==null || nickProfiles.publicNickname(target.getUniqueId())==null))
-                    .ifPresent(sc->sender.createConnectionRequest(sc.getServer()).fireAndForget());
+            if (otherId == null || otherId.isBlank()) {
+                sender.sendMessage(LEGACY.deserialize("&c你最近还没有私聊过任何好友。"));
+                return;
+            }
+            Player target = proxy.getPlayer(UUID.fromString(otherId)).orElse(null);
+            if (target == null || vanished.contains(target.getUniqueId()) || inLoginServer(target)) {
+                sender.sendMessage(LEGACY.deserialize("&c最近联系的好友当前不在线。"));
+                return;
+            }
+            deliverFriendMessage(sender, target, raw, false, current);
+        });
+    }
+
+    private void deliverFriendMessage(Player sender, Player target, String rawBody, boolean jump, CctRuntime current) {
+        String from = sender.getUniqueId().toString(), to = target.getUniqueId().toString();
+        String body = chatFilter == null ? rawBody : chatFilter.filter(rawBody);
+        CompletableFuture.supplyAsync(() -> {
+            try (var c = current.providers().find(DatabaseProvider.KEY).orElseThrow().connection()) {
+                try (var st = c.prepareStatement("SELECT 1 FROM cct_friends WHERE a=? AND b=? AND state='friends'")) {
+                    st.setString(1, from.compareTo(to) < 0 ? from : to);
+                    st.setString(2, from.compareTo(to) < 0 ? to : from);
+                    try (var r = st.executeQuery()) {
+                        if (!r.next()) return FriendMessageCheck.NOT_FRIENDS;
+                    }
+                }
+                try (var pref = c.prepareStatement("SELECT 1 FROM cct_social_preferences WHERE uid=? AND setting_id IN (3,?) AND setting_value=1")) {
+                    pref.setString(1, to);
+                    pref.setInt(2, jump ? 4 : 2);
+                    try (var r = pref.executeQuery()) {
+                        if (r.next()) return FriendMessageCheck.BLOCKED_BY_PREFERENCE;
+                    }
+                }
+                if (!jump) {
+                    try (var save = c.prepareStatement("REPLACE INTO cct_last_contact VALUES(?,?)")) {
+                        save.setString(1, to);
+                        save.setString(2, from);
+                        save.executeUpdate();
+                        save.setString(1, from);
+                        save.setString(2, to);
+                        save.executeUpdate();
+                    }
+                }
+                return FriendMessageCheck.OK;
+            } catch (java.sql.SQLException e) {
+                throw new java.util.concurrent.CompletionException(e);
+            }
+        }, current.executors().blocking()).whenComplete((result, error) -> {
+            if (!sender.isActive()) return;
+            if (error != null) {
+                sender.sendMessage(LEGACY.deserialize("&c暂时无法向该玩家发送好友消息。"));
+                return;
+            }
+            if (result == FriendMessageCheck.NOT_FRIENDS) {
+                sender.sendMessage(LEGACY.deserialize("&c只能向好友发送私聊，请先添加对方为好友。"));
+                return;
+            }
+            if (result == FriendMessageCheck.BLOCKED_BY_PREFERENCE) {
+                sender.sendMessage(LEGACY.deserialize(jump ? "&c对方已关闭好友传送或处于忙碌状态。" : "&c对方已关闭好友私聊或处于忙碌状态。"));
+                return;
+            }
+            if (!target.isActive() || vanished.contains(target.getUniqueId()) || inLoginServer(target)) {
+                sender.sendMessage(LEGACY.deserialize("&c该玩家当前不在线。"));
+                return;
+            }
+            if (jump) {
+                target.getCurrentServer().filter(sc -> !sc.getServerInfo().getName().equals("login") && sender.isActive()
+                    && (nickProfiles == null || nickProfiles.publicNickname(target.getUniqueId()) == null))
+                    .ifPresent(sc -> sender.createConnectionRequest(sc.getServer()).fireAndForget());
                 return;
             }
             String alias = nickProfiles == null ? null : nickProfiles.publicNickname(sender.getUniqueId());
-            target.sendMessage(Component.text("[私信] "+(alias==null?sender.getUsername():alias)+" » "+body));
-            sender.sendMessage(Component.text("[私信] 你 → "+target.getUsername()+" » "+body));
+            String senderDisplay = alias == null ? sender.getUsername() : alias;
+            Component incoming = LEGACY.deserialize("&d[私聊] &f" + senderDisplay + " &7» &f")
+                .append(Component.text(body))
+                .clickEvent(ClickEvent.suggestCommand("/r "))
+                .hoverEvent(HoverEvent.showText(LEGACY.deserialize("&e点击快速回复")));
+            Component outgoing = LEGACY.deserialize("&d[私聊] &7你 → &f" + target.getUsername() + " &7» &f")
+                .append(Component.text(body))
+                .clickEvent(ClickEvent.suggestCommand("/r "))
+                .hoverEvent(HoverEvent.showText(LEGACY.deserialize("&e点击继续回复")));
+            target.sendMessage(incoming);
+            sender.sendMessage(outgoing);
         });
     }
 
@@ -198,6 +359,7 @@ public final class VelocityBootstrap {
             }
             configureInfrastructure(created);
             configurePremiumLogin(created);
+            registerPrivateMessageCommands();
             tabIntegration = new VelocityTabIntegration(this, proxy, logger);
             nickProfiles = new VelocityNickProfiles(proxy, logger);
             proxy.getScheduler().buildTask(this, tabIntegration::registerSorting)
@@ -330,14 +492,15 @@ public final class VelocityBootstrap {
                 if (tab != null) tab.forceSort(playerUuid, titleWeight);
                 return;
             }
-            if ("PARTY_JUMP".equals(type)||"FRIEND_MESSAGE".equals(type)||"FRIEND_JUMP".equals(type)) {
+            if ("PARTY_JUMP".equals(type) || "FRIEND_MESSAGE".equals(type) || "FRIEND_REPLY".equals(type) || "FRIEND_JUMP".equals(type)) {
                 var player = connection.getPlayer();
                 String arguments = input.readUTF();
                 if (arguments.length() > 512 || arguments.chars().anyMatch(Character::isISOControl)
                     || player.getCurrentServer().filter(current -> current == connection).isEmpty()
                     || connection.getServerInfo().getName().equals("login")) return;
-                if(type.equals("PARTY_JUMP"))jumpToPartyMember(player,arguments);
-                else forwardFriendMessage(player, arguments,type.equals("FRIEND_JUMP"));
+                if (type.equals("PARTY_JUMP")) jumpToPartyMember(player, arguments);
+                else if (type.equals("FRIEND_REPLY")) replyFriendMessage(player, arguments);
+                else forwardFriendMessage(player, arguments, type.equals("FRIEND_JUMP"));
                 return;
             }
             if ("CONNECT_LOBBY".equals(type)) {
@@ -570,6 +733,17 @@ public final class VelocityBootstrap {
     }
 
     @Subscribe
+    public void checkTabAfterSwitch(com.velocitypowered.api.event.player.ServerPostConnectEvent event) {
+        var player = event.getPlayer();
+        var connection = player.getCurrentServer().orElse(null);
+        if (connection == null || !proxy.getPluginManager().isLoaded("tab")) return;
+        proxy.getScheduler().buildTask(this, () -> {
+            if (player.isActive() && player.getCurrentServer().orElse(null) == connection)
+                TabRecovery.check(proxy, player, vanished, logger);
+        }).delay(2, java.util.concurrent.TimeUnit.SECONDS).schedule();
+    }
+
+    @Subscribe
     public void guildWelcome(com.velocitypowered.api.event.player.ServerPostConnectEvent event) {
         var player = event.getPlayer();
         var current = runtime;
@@ -653,7 +827,7 @@ public final class VelocityBootstrap {
                     if (input == null) {
                         throw new IllegalStateException("Default CCTSystem config is missing from the JAR");
                     }
-                    Files.copy(input, config);
+                    new ConfigLoader().writeProxyDefaults(input, config);
                 }
             }
             return config;
@@ -808,16 +982,10 @@ public final class VelocityBootstrap {
     private Set<String> membershipGroups() {
         CctRuntime existing = runtime;
         if (existing == null) return Set.of();
-        return existing.config().membership().tiers().stream()
-            .map(MembershipTierConfig::luckPermsGroup)
-            .map(group -> group.toLowerCase(Locale.ROOT))
-            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        return existing.config().membership().managedGroups();
     }
 
-    static String profilePrimaryGroup(LuckPerms luckPerms, User user, Set<String> membershipGroups) {
-        Set<String> managed = membershipGroups.stream()
-            .map(group -> group.toLowerCase(Locale.ROOT))
-            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    static String profilePrimaryGroup(LuckPerms luckPerms, User user, Set<String> managed) {
         Set<String> candidates = new HashSet<>();
         String reportedPrimary = user.getPrimaryGroup().toLowerCase(Locale.ROOT);
         if (!managed.contains(reportedPrimary)) {

@@ -281,12 +281,10 @@ final class PaperVanishService implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = false)
     public void onPrivateMessage(PlayerCommandPreprocessEvent event) {
         if (!vanished.contains(event.getPlayer().getUniqueId()) || settings.privateMessages()) return;
-        String command = event.getMessage().substring(1).split("\\s+", 2)[0]
-            .toLowerCase(java.util.Locale.ROOT);
-        if (Set.of("msg", "message", "tell", "whisper", "w", "reply", "r").contains(command)) {
+        if (PaperFriendMessages.isPrivateMessageCommand(event.getMessage())) {
             event.setCancelled(true);
             event.getPlayer().sendActionBar(messages.component("vanish.private-messages-disabled"));
         }

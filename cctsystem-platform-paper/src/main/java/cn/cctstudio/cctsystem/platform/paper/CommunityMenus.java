@@ -19,6 +19,9 @@ import static cn.cctstudio.cctsystem.platform.paper.CommunityGroups.*;
 
 final class CommunityMenus implements Listener {
     static final Map<UUID,String> temporary=new ConcurrentHashMap<>();
+    DuelParty duels;
+    record Summary(String level,String xp,String guild,String guildLevel,String status,String partySize){}
+    static final Map<UUID,Summary> summaries=new ConcurrentHashMap<>();
     static volatile List<String[]> ranking=List.of();
     static String leaderboard(int index){
         var snapshot=ranking;
@@ -27,6 +30,7 @@ final class CommunityMenus implements Listener {
         return r[0]+"  §6Lv."+r[1]+"  §b"+String.format(Locale.US,"%,d",Long.parseLong(r[2]))+" 经验";
     }
     CommunityNetwork network;
+    PlayerInspect inspect;
     final PaperBootstrap plugin;
     final CommunityDb db;
     final CommunityGroups groups;
@@ -137,17 +141,21 @@ final class CommunityMenus implements Listener {
         });
     }
     @EventHandler public void join(PlayerJoinEvent e){refresh(e.getPlayer(),null);}
-    @EventHandler public void quit(PlayerQuitEvent e){var id=e.getPlayer().getUniqueId();profiles.remove(id);tags.remove(id);temporary.remove(id);}
+    @EventHandler public void quit(PlayerQuitEvent e){var id=e.getPlayer().getUniqueId();profiles.remove(id);tags.remove(id);temporary.remove(id);summaries.remove(id);}
     void refresh(Player p,Runnable done){
         UUID id=p.getUniqueId();String uid=id.toString();
         async(p,db.tx(c->{
-            var data=Arrays.copyOf(profile(c,uid),7);
+            var data=Arrays.copyOf(profile(c,uid),9);
             var guild=group(c,uid,"guild",false);
             data[4]=groups.suffix(guild);
             if(guild!=null){data[5]=guild[11];data[6]=guild[2];}
+            data[7]=setting(c,uid,5)?"忙碌":"在线";
+            data[8]=one(c,"SELECT COUNT(*) FROM cct_members a JOIN cct_members b ON b.gid=a.gid WHERE a.kind='party' AND a.uid=? AND a.role<>'pending' AND b.role<>'pending'",uid);
             return data;
         }),data->{
             profiles.put(id,data);temporary.put(id,data[3]);tags.put(id,data[4]);
+            summaries.put(id,new Summary(data[0],data[1],Objects.requireNonNullElse(data[5],"无"),
+                Objects.requireNonNullElse(data[6],"0"),data[7],data[8]));
             if(lobby){
                 float goal=Float.parseFloat(data[2]);
                 p.sendExperienceChange(goal>0?Math.min(1,Float.parseFloat(data[1])/goal):0,Integer.parseInt(data[0]));
@@ -266,7 +274,7 @@ final class CommunityMenus implements Listener {
     List<String[]> decorate(List<String[]> rows){
         var out=new ArrayList<String[]>();
         for(var row:rows){
-            String[] r=Arrays.copyOf(row,11);
+            String[] r=Arrays.copyOf(row,12);
             String name=SocialDirectory.target(row);
             r[10]=ranked(name,row[4],row[10]);
             if(r[8]!=null)r[8]=server(r[8]);
@@ -279,14 +287,14 @@ final class CommunityMenus implements Listener {
         String name=SocialDirectory.target(r);
         var lore=new ArrayList<String>();
         lore.add("CCTStudio 等级： &6"+r[5]);
-        lore.add("公会： &b"+(r[6]==null?"无":r[6]+"  &6等级 "+r[7]));
+        lore.add("公会： &b"+(r[6]==null?"无":r[6]));
         if(!r[2].startsWith("friends "))lore.add("职位： &e"+r[1]);
         else{
             if(r[0].startsWith("★ "))lore.add("&e★ 特别关注");
             if(r[0].contains(" · "))lore.add("备注： &f"+r[0].substring(r[0].indexOf(" · ")+3));
-            if(Set.of("待处理申请","已申请").contains(r[1]))lore.add("&e"+r[1]);
+            if(Set.of("待处理申请","已申请").contains(r[1]))lore.add("好友申请： &e"+(r[1].equals("已申请")?"等待对方接受":"等待你处理"));
         }
-        lore.add("");lore.add(r[8]!=null?"在线状态： &b在线 &7("+r[8]+")":r[9]==null?"在线状态： &7离线":"最后一次上线： &b"+r[9]);
+        lore.add("");lore.add(r[8]!=null?"在线状态： "+(Boolean.parseBoolean(r[11])?"&6忙碌":"&b在线")+" &7("+r[8]+")":r[9]==null?"在线状态： &7离线":"最后一次上线： &b"+r[9]);
         lore.add("");lore.add("&e点击查看！");
         g.put(slot,Material.PLAYER_HEAD,r[10],action,lore.toArray(String[]::new));
         heads.load(g.p,g.inv,slot,UUID.fromString(r[3]),name);
@@ -333,14 +341,65 @@ final class CommunityMenus implements Listener {
             WHERE p.player_uuid=UUID_TO_BIN(?)
             """,other);
         check(!found.isEmpty(),"找不到该玩家");
-        var row=Arrays.copyOf(found.getFirst(),8);
+        var row=Arrays.copyOf(found.getFirst(),11);
+        row[10]=RankGate.active(c,UUID.fromString(other));
         var profile=SocialDirectory.read(c,List.of(row[1])).get(row[1]);
-        row[7]=profile.exclusive();row[6]=profile.rank();row[3]=Objects.requireNonNullElse(profile.server(),"离线");
+        row[8]=Boolean.toString(profile.busy());row[9]=profile.age();row[7]=profile.exclusive();row[6]=profile.rank();row[3]=Objects.requireNonNullElse(profile.server(),"离线");
         return row;
     }
+    static String[] guildCard(java.sql.Connection c,String uid,String name)throws java.sql.SQLException{
+        String guild=name.isBlank()?one(c,"SELECT g.name FROM cct_groups g JOIN cct_members m ON m.gid=g.id WHERE m.uid=? AND m.kind='guild' AND m.role<>'pending'",uid):name;
+        var data=rows(c,"""
+            SELECT g.name,g.lvl,g.guild_xp,g.tag,g.mode,g.listed,p.current_name,
+            (SELECT COUNT(*) FROM cct_members m WHERE m.gid=g.id AND m.role<>'pending'),
+            (SELECT COUNT(*) FROM cct_members m JOIN cct_presence o ON o.uid=m.uid JOIN cct_players q ON q.player_uuid=UUID_TO_BIN(m.uid)
+              WHERE m.gid=g.id AND m.role<>'pending' AND o.node<>'login' AND o.public_name=q.current_name AND o.updated>UTC_TIMESTAMP()-INTERVAL 30 SECOND
+              AND NOT EXISTS(SELECT 1 FROM cct_social_preferences v WHERE v.uid=m.uid AND v.setting_id=3 AND v.setting_value=1)),
+            (SELECT gid FROM cct_members WHERE uid=? AND kind='guild'),g.id
+            FROM cct_groups g JOIN cct_members chief ON chief.gid=g.id AND chief.role='leader'
+            JOIN cct_players p ON p.player_uuid=UUID_TO_BIN(chief.uid)
+            WHERE g.kind='guild' AND g.name=? AND g.mode<>'pending' AND g.closing IS NULL
+            """,uid,guild);
+        check(!data.isEmpty(),"未找到公会。");return data.getFirst();
+    }
+    void guildInfo(Player viewer,String name){
+        String uid=viewer.getUniqueId().toString();
+        async(viewer,db.tx(c->guildCard(c,uid,name)),r->{
+            Page g=social(viewer,"公会资料",3);
+            String mode=switch(r[4]){case "open"->"自由加入";case "apply"->"申请加入";default->"仅限邀请";};
+            g.inv.setItem(22,SocialNav.item(Material.SHIELD,"&a"+r[0],"会长： &b"+r[6],
+                "公会等级： &6"+r[1],"累计经验： &b"+r[2],"公会简称： &e"+(r[3].isBlank()?"无":"["+r[3]+"]"),
+                "公会人数： &b"+r[7]+" &7/ "+groups.caps.get(Integer.parseInt(r[1])-1),"在线人数： &a"+r[8],"加入方式： &e"+mode));
+            if(r[10].equals(r[9]))g.cmd(31,Material.BOOK,"查看成员","guild");
+            else if(r[9]==null&&yes(r[5])&&!r[4].equals("invite"))g.cmd(31,Material.LIME_DYE,mode,"guild join "+r[0]);
+            g.cmd(49,Material.ARROW,"返回公会菜单","guild");g.show();
+        });
+    }
     void showCard(Page g,String[] data,String role){
-        var icon=SocialNav.item(Material.PLAYER_HEAD,ranked(data[1],data[6],data[7]),"等级 &6"+data[2],"状态 &b"+(data[3].equals("离线")?"离线":server(data[3])),
-            "公会 &a"+(data[4]==null?"暂无":data[4]+"  &6等级 "+data[5]),"身份 &e"+role);
+        String status=data[3].equals("离线")?"&7离线":(Boolean.parseBoolean(data[8])?"&6忙碌":"&b在线")+" &7("+server(data[3])+")";
+        List<String> lore=new ArrayList<>(List.of("CCTStudio 等级： &6"+data[2],"在线状态： "+status,
+            "公会： &b"+Objects.requireNonNullElse(data[4],"无")));
+        String tier=SocialDirectory.highest(data[10],titles.memberRank(UUID.fromString(data[0])));
+        lore.add("会员： "+("default".equals(tier)?"&7无":RankGate.label(tier)));
+        if(data[3].equals("离线")&&data[9]!=null)lore.add("最后一次上线： &b"+data[9]);
+        if(Set.of("已申请","待处理申请").contains(role))
+            lore.add("好友申请： &e"+(role.equals("已申请")?"等待对方接受":"等待你处理"));
+        else lore.add("身份： &e"+role);
+        if(data[4]!=null){
+            lore.add("");lore.add("&e点击查看公会资料！");
+            g.buttons.put(22,()->guildInfo(g.p,data[4]));
+            g.put(26,Material.SHIELD,"公会资料",()->guildInfo(g.p,data[4]),"公会： &b"+data[4],"","&e点击查看！");
+        }
+        String display=ranked(data[1],data[6],data[7]);
+        if(!g.p.getUniqueId().toString().equalsIgnoreCase(data[0])
+                && Bukkit.getPluginManager().isPluginEnabled("PlayerReport")
+                && data[1]!=null && !data[1].isBlank() && data[1].chars().noneMatch(Character::isWhitespace)){
+            g.put(18,Material.BELL,"&c举报玩家",()->{
+                if(!g.p.performCommand("playerreport:report "+data[1]))
+                    g.p.sendMessage(text("&c暂时无法打开举报菜单。"));
+            },"玩家： "+display,"","&e点击选择举报原因！");
+        }
+        var icon=SocialNav.item(Material.PLAYER_HEAD,display,lore.toArray(String[]::new));
         g.inv.setItem(22,icon);heads.load(g.p,g.inv,22,UUID.fromString(data[0]),data[1]);
     }
     static List<String[]> inviteCandidates(java.sql.Connection c,String uid,String kind)throws java.sql.SQLException{
@@ -556,7 +615,13 @@ final class CommunityMenus implements Listener {
                 case "限时点券"->Material.CLOCK;
                 default->Material.PAPER;
             };
-            int slot=18+i%27;
+            int slot=title.equals("隐私设置")?28+i:18+i%27;
+            if(title.equals("隐私设置")&&i==0){
+                boolean busy=row[1].equals("已开启");
+                g.cmd(slot,busy?Material.ORANGE_DYE:Material.LIME_DYE,"我的状态",row[2],
+                    "当前： "+(busy?"&6忙碌":"&a在线"),"","&e点击切换为"+(busy?"在线":"忙碌")+"！");
+                continue;
+            }
             if(title.endsWith("邀请")||title.equals("入会申请")){
                 String k=tab==2?"party":"guild";
                 boolean apply=title.equals("入会申请");
@@ -586,11 +651,15 @@ final class CommunityMenus implements Listener {
         e.setMessage((plot?"/plot":"/cctsystem:party")+e.getMessage().substring(parts[0].length()));
     }
     boolean handle(Player p,String[] raw){
+        if(duels!=null&&raw.length>=2&&raw[0].equalsIgnoreCase("party")&&DuelParty.isFightCommand(raw[1])){
+            duels.fight(p,raw);return true;
+        }
         String[] args=SocialRows.normalize(raw);
         if(args.length==0)return false;
         String kind=args[0].toLowerCase(Locale.ROOT),uid=p.getUniqueId().toString();
         String op=args.length>1?args[1].toLowerCase(Locale.ROOT):"";
         String value=String.join(" ",Arrays.asList(args).subList(Math.min(args.length,2),args.length));
+        if(kind.equals("profile")){inspect.openByName(p,args.length==2?args[1]:"");return true;}
         if(!Set.of("store","wallet","friends","party","guild","level").contains(kind))return false;
         if(Set.of("friends","party","guild").contains(kind)){
             if(op.equals("help")){
@@ -629,19 +698,22 @@ final class CommunityMenus implements Listener {
                 g.show();
             });
         }else if(kind.equals("store"))store(p,"",0);
-        else if(kind.equals("wallet")||kind.equals("level")){
+        else if(kind.equals("wallet")){
+            if(op.isEmpty())async(p,db.tx(c->rows(c,"SELECT CONCAT(available,' 点券'),CONCAT('到期时间 ',DATE_ADD(expires,INTERVAL 8 HOUR)),'store' FROM cct_tickets WHERE uid=? AND expires>UTC_TIMESTAMP(3) AND available>0 ORDER BY expires",uid)),data->list(p,"限时点券",data,0));
+            else if(p.hasPermission("cctsystem.community.admin")||p.hasPermission("cctsystem.admin"))TicketCommands.admin(this,p,args);
+            else p.sendMessage(text("&c没有权限"));
+        }else if(kind.equals("level")){
             if(op.equals("give")&&p.hasPermission("cctsystem.community.admin")){
                 try{
                     int n=Integer.parseInt(args[3]),days=Integer.parseInt(args[4]);
-                    if(n<1||days<1||days>3650)throw new NumberFormatException();
+                    if(n<1||days<1)throw new NumberFormatException();
                     result(p,db.tx(c->{
                         String id=lookup(c,args[2]);
-                        if(kind.equals("wallet"))update(c,"INSERT INTO cct_tickets VALUES(?,?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL ? DAY),?)",UUID.randomUUID(),id,n,n,days,uid);
-                        else update(c,"INSERT INTO cct_levels(uid,lvl,xp,goal) VALUES(?,?,0,?) ON DUPLICATE KEY UPDATE lvl=?,xp=0,goal=?",id,n,days,n,days);
+                        update(c,"INSERT INTO cct_levels(uid,lvl,xp,goal) VALUES(?,?,0,?) ON DUPLICATE KEY UPDATE lvl=?,xp=0,goal=?",id,n,days,n,days);
                         return "已更新。";
                     }));
-                }catch(IndexOutOfBoundsException|NumberFormatException e){p.sendMessage(text("&e请输入玩家、数量和有效天数或等级目标。"));}
-            }else async(p,db.tx(c->rows(c,"SELECT CONCAT(available,' 点券'),CONCAT('到期时间 ',DATE_ADD(expires,INTERVAL 8 HOUR)),'store' FROM cct_tickets WHERE uid=? AND expires>UTC_TIMESTAMP() AND available>0 ORDER BY expires",uid)),data->list(p,"限时点券",data,0));
+                }catch(IndexOutOfBoundsException|NumberFormatException e){p.sendMessage(text("&e请输入玩家、等级和经验目标。"));}
+            }else p.sendMessage(text("&c没有权限"));
         }else if(kind.equals("friends")){
             if(op.equals("notifications"))result(p,db.tx(c->groups.friend(c,uid,"setting","101")));
             else if(op.isEmpty()||op.equals("list")||op.equals("requests"))async(p,db.tx(c->SocialDirectory.enrich(c,rows(c,"""
@@ -654,9 +726,10 @@ final class CommunityMenus implements Listener {
                 WHERE (f.a=? OR f.b=?) AND (f.state='friends' OR f.expires_at>UTC_TIMESTAMP()) ORDER BY COALESCE(n.favorite,0) DESC,o.node IS NULL,p.current_name
                 """,uid,uid,uid,uid,uid))),rows->{var data=decorate(rows);if(!op.equals("list"))friends(p,data,op.equals("requests")?3:0,"",0);else p.sendMessage(SocialChat.roster(kind,data,value));});
             else if(op.equals("blocked"))async(p,db.tx(c->rows(c,"SELECT p.current_name,'点击解除屏蔽',CONCAT('friends unblock ',p.current_name) FROM cct_social_notes n JOIN cct_players p ON p.player_uuid=UUID_TO_BIN(n.other_id) WHERE n.uid=? AND n.blocked",uid)),data->list(p,"黑名单",data,0));
+            else if(op.equals("setting"))async(p,db.tx(c->groups.friend(c,uid,"setting",value)),msg->{refresh(p,null);p.performCommand("cct friends privacy");});
             else if(op.equals("privacy"))async(p,db.tx(c->{
                 List<String[]> choices=new ArrayList<>();
-                for(String pair:List.of("0 接收好友申请","1 仅接收好友组队邀请","2 拒绝好友私信","3 对好友显示离线","4 禁止好友跟随","101 关闭好友上下线提醒")){
+                for(String pair:List.of("5 我的状态","0 接收好友申请","1 仅接收好友组队邀请","2 拒绝好友私信","3 对好友显示离线","4 禁止好友跟随","101 关闭好友上下线提醒")){
                     var parts=pair.split(" ");
                     choices.add(new String[]{parts[1],setting(c,uid,Integer.parseInt(parts[0]))?"已开启":"已关闭","friends setting "+parts[0]});
                 }
@@ -682,6 +755,8 @@ final class CommunityMenus implements Listener {
                 try(var stream=new java.io.DataOutputStream(packet)){stream.writeUTF("PARTY_JUMP");stream.writeUTF(value);}
                 p.sendPluginMessage(plugin,PaperNetworkChat.CHANNEL,packet.toByteArray());
             }catch(java.io.IOException e){throw new java.io.UncheckedIOException(e);}
+        }else if(kind.equals("guild")&&op.equals("info")){
+            guildInfo(p,value);
         }else if(kind.equals("guild")&&op.equals("create")){
             if(!value.matches("[一-鿿a-zA-Z0-9_]{2,16}"))p.sendMessage(text("&e请输入 2 至 16 字公会名，可使用中文、英文、数字和下划线。"));
             else guildCreator(p,()->confirm(p,"创建公会 "+value,new Purchase(UUID.randomUUID(),p.getUniqueId(),"guild.create",config.getInt("guild.price",50),false,"guild",value)));
@@ -765,6 +840,8 @@ final class CommunityMenus implements Listener {
                 "公告 &f"+(team[5].isBlank()?"暂无公告":team[5]),team[12]==null?"":"&c正在等待解散","&e点击查看设置！");
         }else{
             g.cmd(22,Material.FIREWORK_ROCKET,"我的派对","party",population,"身份 &b"+partyRole(team[1]),"&e点击刷新！");
+            if(duels!=null&&leader)g.cmd(24,Material.DIAMOND_SWORD,"队伍对战","party fight",
+                "邀请同服队员一起对战","可选择分组、大乱斗或机器人对战","","&e点击选择玩法！");
             g.cmd(23,Material.PLAYER_HEAD,"邀请好友","friends","从好友列表选择队友");
         }
         var visible=snapshot.members().stream().filter(r->r[0].toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT)))
