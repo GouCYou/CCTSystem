@@ -171,7 +171,6 @@ final class CommunityMenus implements Listener {
     }
     void lore(Player p,List<Component> lines){
         var data=profiles.get(p.getUniqueId());
-        lines.add(text("&7限时点券 &b"+(data==null?"…":data[3])));
         lines.add(text("&7等级： &6"+(data==null?"…":data[0])));
         if(data!=null){
             lines.add(text(bar(data)));
@@ -312,10 +311,10 @@ final class CommunityMenus implements Listener {
         g.cmd(19,Material.BARRIER,"黑名单","friends blocked","&e点击查看屏蔽的玩家！");
         g.put(21,Material.BOOK,"已发出的申请",()->friends(p,all,4,"",0),"&e点击查看或撤回！");
         g.put(20,Material.PAPER,"好友申请",()->friends(p,all,3,"",0),
-            "待处理 &e"+SocialRows.friends(all,3,"").size(),"&e点击查看！");
+            "待处理： &e"+SocialRows.friends(all,3,"").size(),"&e点击查看！");
         int next=filter>=2?0:filter+1;
         g.put(25,Material.HOPPER,"筛选好友",()->friends(p,all,next,query,0),
-            "正在显示 &f"+labels[filter],"&e点击切换至"+labels[next]);
+            "正在显示： &f"+labels[filter],"&e点击切换至"+labels[next]);
         g.put(26,Material.OAK_SIGN,"搜索玩家",()->input(p,"搜索玩家或备注",q->friends(p,all,0,q,0)),
             "按名字或备注查找好友","","&e点击搜索！");
         if(!query.isBlank()||filter!=0)g.put(24,Material.MILK_BUCKET,"清除筛选",()->friends(p,all,0,"",0));
@@ -505,7 +504,7 @@ final class CommunityMenus implements Listener {
         g.storePage=true;
         var version=config;
         g.put(21,Material.LIME_CONCRETE,"确认 · "+label,()->async(p,db.buy(item,()->version==config),s->{p.sendMessage(text("&e"+s));refresh(p,null);if(Set.of("PREFIX","SUFFIX").contains(item.type()))plugin.refreshTitles(p.getUniqueId());}),
-            "价格 &e"+item.price()+" 点券",item.temp()?"&a支持限时点券":"仅限普通点券",item.requiredRank().equals("default")?"":"需要 "+RankGate.label(item.requiredRank())+" &7！");
+            "价格： &e"+item.price()+" 点券",item.temp()?"&a支持限时点券":"仅限普通点券",item.requiredRank().equals("default")?"":"需要： "+RankGate.label(item.requiredRank()));
         g.put(23,Material.RED_CONCRETE,"取消",p::closeInventory);g.show();
     }
     Material icon(String base) {
@@ -568,15 +567,15 @@ final class CommunityMenus implements Listener {
                 boolean vip="membership".equals(config.getString(base+"action"));
                 long num=keys(base+"products").stream().filter(k->config.getBoolean(base+"products."+k+".enabled",true)).count();
                 g.put(slot,icon,"&6"+label,()->{if(vip)p.performCommand("cct vip");else store(p,id,0);},
-                    config.getString(base+"description",vip?"查看会员权益、开通或续费":"可选商品 &b"+num+" &7件"),"","&e点击进入！");
+                    config.getString(base+"description",vip?"查看会员权益、开通或续费":"可选商品： &b"+num+" &7件"),"","&e点击进入！");
             }else{
                 var item=new Purchase(UUID.randomUUID(),p.getUniqueId(),section+"."+id,config.getInt(base+"price"),
                     config.getBoolean(base+"allow-temporary"),config.getString(base+"type",""),config.getString(base+"value",""),requiredRank(base));
                 if(mailed(item)&&!item.value().matches("[1-9][0-9]{0,6}"))continue;
                 var lore=new ArrayList<String>();
-                lore.add(mailed(item)?reward(item).display():item.type().equals("SUFFIX")?"后缀预览 &f"+p.getName()+" "+item.value():"前缀预览 "+item.value()+" "+p.getName());
-                lore.add("");lore.add("价格 &6"+item.price()+" 点券");lore.add(item.temp()?"&a支持限时点券":"仅限普通点券");
-                if(!item.requiredRank().equals("default"))lore.add("需要 "+RankGate.label(item.requiredRank())+" &7！");
+                lore.add(mailed(item)?reward(item).display():item.type().equals("SUFFIX")?"后缀预览： &f"+p.getName()+" "+item.value():"前缀预览： "+item.value()+" "+p.getName());
+                lore.add("");lore.add("价格： &6"+item.price()+" 点券");lore.add(item.temp()?"&a支持限时点券":"仅限普通点券");
+                if(!item.requiredRank().equals("default"))lore.add("需要： "+RankGate.label(item.requiredRank()));
                 lore.add("");lore.add("&e点击查看购买详情！");
                 g.put(slot,icon,label,()->confirm(p,label,item),lore.toArray(String[]::new));
             }
@@ -597,8 +596,8 @@ final class CommunityMenus implements Listener {
             });
     }
     void balance(Page g,String normal,String temp,String expiry){
-        var head=SocialNav.item(Material.PLAYER_HEAD,"&a我的点券","普通点券 &6"+normal,"限时点券 &b"+temp,
-            expiry==null||expiry.isBlank()?"":"最近到期 &e"+expiry,"","&7支持限时点券的商品优先使用即将到期的点券");
+        var head=SocialNav.item(Material.PLAYER_HEAD,"&a我的点券","普通点券： &6"+normal,"限时点券： &b"+temp,
+            expiry==null||expiry.isBlank()?"":"最近到期： &e"+expiry,"","&7支持限时点券的商品优先使用即将到期的点券");
         SocialNav.head(head,g.p.getUniqueId(),g.p.getName());
         g.inv.setItem(4,head);
         heads.load(g.p,g.inv,4,g.p.getUniqueId(),g.p.getName());
@@ -699,7 +698,7 @@ final class CommunityMenus implements Listener {
             });
         }else if(kind.equals("store"))store(p,"",0);
         else if(kind.equals("wallet")){
-            if(op.isEmpty())async(p,db.tx(c->rows(c,"SELECT CONCAT(available,' 点券'),CONCAT('到期时间 ',DATE_ADD(expires,INTERVAL 8 HOUR)),'store' FROM cct_tickets WHERE uid=? AND expires>UTC_TIMESTAMP(3) AND available>0 ORDER BY expires",uid)),data->list(p,"限时点券",data,0));
+            if(op.isEmpty())async(p,db.tx(c->rows(c,"SELECT CONCAT(available,' 点券'),CONCAT('到期时间： ',DATE_ADD(expires,INTERVAL 8 HOUR)),'store' FROM cct_tickets WHERE uid=? AND expires>UTC_TIMESTAMP(3) AND available>0 ORDER BY expires",uid)),data->list(p,"限时点券",data,0));
             else if(p.hasPermission("cctsystem.community.admin")||p.hasPermission("cctsystem.admin"))TicketCommands.admin(this,p,args);
             else p.sendMessage(text("&c没有权限"));
         }else if(kind.equals("level")){
@@ -810,12 +809,12 @@ final class CommunityMenus implements Listener {
         if(guild){
             g.cmd(19,Material.PAINTING,"公开公会","guild browse","按名称浏览可加入的公会","","&e点击查看！");
             g.put(22,Material.BREWING_STAND,"公会等级",()->levels(p,team),
-                team==null?"了解各级解锁内容":"当前等级 &6"+team[2],team==null?"":"累计经验 &b"+team[13],"&e点击查看等级奖励！");
+                team==null?"了解各级解锁内容":"当前等级： &6"+team[2],team==null?"":"累计经验： &b"+team[13],"&e点击查看等级奖励！");
         }
         if(team==null){
             g.cmd(18,Material.WRITABLE_BOOK,"收到的邀请",kind+" invites","&e点击查看！");
             if(guild)g.put(30,Material.BEACON,"创建公会",()->guildCreator(p,()->input(p,"输入公会名",v->p.performCommand("cct guild create "+v))),
-                "名称可使用中文、字母、数字和下划线","创建费用 &6"+config.getInt("guild.price",50)+" 点券","仅限普通点券","&7需要 "+RankGate.label(GUILD_RANK)+" &7！","","&e点击命名！");
+                "名称可使用中文、字母、数字和下划线","创建费用： &6"+config.getInt("guild.price",50)+" 点券","仅限普通点券","&7需要： "+RankGate.label(GUILD_RANK),"","&e点击命名！");
             else {
                 g.cmd(30,Material.BEACON,"创建派对","party create","&e点击创建！");
                 g.put(22,Material.FIREWORK_ROCKET,"邀请玩家",()->invites(p,kind),"选择好友或输入玩家名");
@@ -825,21 +824,21 @@ final class CommunityMenus implements Listener {
         }
         boolean leader=team[1].equals("leader");
         int count=snapshot.members().size();
-        String population="成员 &e"+count+" &7/ "+(guild?groups.caps.get(Integer.parseInt(team[2])-1):20);
+        String population="成员： &e"+count+" &7/ "+(guild?groups.caps.get(Integer.parseInt(team[2])-1):20);
         if(SocialRows.can(team,"invite"))g.put(18,Material.WRITABLE_BOOK,"邀请玩家",()->invites(p,kind),"选择好友或输入玩家名");
         if(!guild)g.cmd(19,Material.PAPER,"收到的邀请",kind+" invites","&e点击查看！");
         g.put(20,Material.COMPARATOR,label+"设置",()->settings(p,kind,team),"管理成员、权限或退出","","&e点击打开！");
         g.cmd(21,Material.ENCHANTED_BOOK,guild?"公会聊天":"派对聊天",kind+" chat","&e点击切换聊天频道！");
         if(guild){
-            g.put(23,Material.DIAMOND,"公会商店",()->styles(p,team),"公会币 &6"+team[7],"&e查看简称样式！");
+            g.put(23,Material.DIAMOND,"公会商店",()->styles(p,team),"公会币： &6"+team[7],"&e查看简称样式！");
             g.put(24,Material.EXPERIENCE_BOTTLE,"公会任务",()->tasks(p,team),"&e查看每日进度！");
             if(SocialRows.can(team,"approve"))g.cmd(25,Material.PAPER,"入会申请","guild requests","&e点击审核！");
-            g.cmd(26,Material.NAME_TAG,yes(team[9])?"取下简称":"佩戴简称","guild wear","简称 &e"+(team[6].isBlank()?"未设置":"["+team[6]+"]"),"公会达到 5 级后开放");
+            g.cmd(26,Material.NAME_TAG,yes(team[9])?"取下简称":"佩戴简称","guild wear","简称： &e"+(team[6].isBlank()?"未设置":"["+team[6]+"]"),"公会达到 5 级后开放");
             g.put(31,Material.OAK_SIGN,team[11],()->settings(p,kind,team),
-                "等级 &6"+team[2],"累计经验 &b"+team[13],population,"职位 &b"+role(team[1]),"公会币 &6"+team[7],
-                "公告 &f"+(team[5].isBlank()?"暂无公告":team[5]),team[12]==null?"":"&c正在等待解散","&e点击查看设置！");
+                "等级： &6"+team[2],"累计经验： &b"+team[13],population,"职位： &b"+role(team[1]),"公会币： &6"+team[7],
+                "公告： &f"+(team[5].isBlank()?"暂无公告":team[5]),team[12]==null?"":"&c正在等待解散","&e点击查看设置！");
         }else{
-            g.cmd(22,Material.FIREWORK_ROCKET,"我的派对","party",population,"身份 &b"+partyRole(team[1]),"&e点击刷新！");
+            g.cmd(22,Material.FIREWORK_ROCKET,"我的派对","party",population,"身份： &b"+partyRole(team[1]),"&e点击刷新！");
             if(duels!=null&&leader)g.cmd(24,Material.DIAMOND_SWORD,"队伍对战","party fight",
                 "邀请同服队员一起对战","可选择分组、大乱斗或机器人对战","","&e点击选择玩法！");
             g.cmd(23,Material.PLAYER_HEAD,"邀请好友","friends","从好友列表选择队友");
@@ -879,7 +878,7 @@ final class CommunityMenus implements Listener {
                     g.cmd(31,Material.IRON_INGOT,"任命管理员","guild admin "+name,name);
                     if(!rank.equals("member"))g.cmd(33,Material.COAL,"降低一级","guild demote "+name,name);
                 }
-                if(leader)g.danger(39,Material.NETHER_STAR,guild?"转让公会":"转让队长",kind+" transfer "+name,kind,"转让给 "+name);
+                if(leader)g.danger(39,Material.NETHER_STAR,guild?"转让公会":"转让队长",kind+" transfer "+name,kind,guild?"转让给 "+name+"（需 MVP 及以上会员）":"转让给 "+name);
                 if(leader||rank.equals("member")&&SocialRows.can(team,"kick"))
                     g.danger(41,Material.BARRIER,"移除成员",kind+" kick "+name,kind,name);
             }
@@ -953,7 +952,7 @@ final class CommunityMenus implements Listener {
             confirm.cmd(21,Material.LIME_DYE,"确认选择","guild style "+style.key(),style.name(),"首次购买消耗 "+style.cost()+" 公会币");
             confirm.cmd(23,Material.RED_DYE,"取消","guild");confirm.show();
         },
-            "解锁等级 "+style.level(),"价格 "+style.cost()+" 公会币","已购买的样式可免费切换");
+            "解锁等级： "+style.level(),"价格： "+style.cost()+" 公会币","已购买的样式可免费切换");
         g.cmd(49,Material.ARROW,"返回公会","guild");g.show();
     }
     void levels(Player p,String[] team){
@@ -964,7 +963,7 @@ final class CommunityMenus implements Listener {
             String unlock=groups.styles.values().stream().filter(v->v.level()==lvl).map(Style::name)
                 .collect(java.util.stream.Collectors.joining("、"));
             g.cmd(i<=5?19+i:23+i,current==i?Material.NETHER_STAR:i<current?Material.LIME_DYE:Material.EXPERIENCE_BOTTLE,
-                "等级 "+i,"guild","人数上限 &e"+groups.caps.get(i-1),i==5?"解锁公会简称":unlock.isEmpty()?"":"开放购买 "+unlock,
+                "等级 "+i,"guild","人数上限： &e"+groups.caps.get(i-1),i==5?"解锁公会简称":unlock.isEmpty()?"":"开放购买： "+unlock,
                 current==i?"&a当前等级":i<current?"已解锁":"");
         }
         g.cmd(49,Material.ARROW,"返回公会","guild");g.show();

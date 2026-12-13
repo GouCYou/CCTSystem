@@ -81,7 +81,7 @@ membership:
       price-points: 400
       upgrade-credit-rate-bps: 8000
       display-material: EMERALD
-      benefits: [包含VIP+全部权益, 可开启 5 星神秘箱, 箱子商店数量 25 个, 1.8 倍金钱获取, 12 个领地，最大 600×600, 创造服 4 个地皮, 4 只宠物，2.5 倍升级, 高级生物捕捉, 每日飞行消耗 2000 点]
+      benefits: [包含VIP+全部权益, 可创建公会, 可开启 5 星神秘箱, 箱子商店数量 25 个, 1.8 倍金钱获取, 12 个领地，最大 600×600, 创造服 4 个地皮, 4 只宠物，2.5 倍升级, 高级生物捕捉, 每日飞行消耗 2000 点]
       enabled: true
     - key: mvp_plus
       display-name: MVP+

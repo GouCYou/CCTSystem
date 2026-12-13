@@ -39,6 +39,8 @@ class CommunityIntegrationTest {
         assertEquals(bn,CommunityMenus.inviteCandidates(c,a,"guild").getFirst()[0]);
         groups.change(c,a,"party","invite",dn);
         groups.change(c,d,"party","accept",an);
+        assertEquals(d,rows(c,SurvivalParty.SQL+" AND a.uid=?",a).getFirst()[1]);
+        assertTrue(rows(c,SurvivalParty.SQL+" AND a.uid=?",d).isEmpty());
         groups.change(c,d,"party","invite",bn);
         groups.change(c,b,"party","accept",dn);
         assertTrue(CommunityMenus.inviteCandidates(c,a,"party").isEmpty());
@@ -99,6 +101,12 @@ class CommunityIntegrationTest {
         reserve(c,p);
         assertFalse(rows(c,CommunityNetwork.GUILD_TOP).stream().anyMatch(r->r[0].equals(p.value())));
         finish(c,p,PointsMutationDisposition.COMPLETED);
+        var guild=CommunityMenus.guildCard(c,a,"");
+        assertEquals(p.value(),guild[0]);
+        assertEquals("1",guild[1]);
+        assertEquals("1",guild[7]);
+        assertEquals("mvpp",CommunityMenus.card(c,a)[10]);
+        assertEquals(p.value(),CommunityMenus.guildCard(c,user(),p.value())[0]);
         update(c,"UPDATE cct_groups SET listed=0 WHERE id=?",p.id());
         assertTrue(rows(c,CommunityNetwork.GUILD_TOP).stream().anyMatch(r->Arrays.equals(r,new String[]{p.value(),"1","0"})));
     }
@@ -124,6 +132,8 @@ class CommunityIntegrationTest {
         groups.change(c,a,"guild","style","bold");
         groups.change(c,a,"guild","style","bold");
         assertEquals(" &r&7[&f&l星辰&r&7]&r",groups.suffix(CommunityGroups.group(c,b,"guild",false)));
+        assertThrows(Refused.class,()->groups.change(c,a,"guild","transfer",bn));
+        grantMvpPlus(b);
         groups.change(c,a,"guild","transfer",bn);
         assertEquals("leader",CommunityGroups.group(c,b,"guild",false)[1]);
         assertEquals("leader",CommunityGroups.group(c,a,"party",false)[1]);
@@ -240,5 +250,47 @@ class CommunityIntegrationTest {
         update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,updated) VALUES(?,'lobby','www_YZY','',UTC_TIMESTAMP())",user());
         String summary=CommunityNetwork.onlineSummary(c);
         assertEquals("lobby · 1 · www_YZY\nsurvival · 2 · [群主] dinosayscnm、[MVP+] XiaoLin",summary);
+
+        assertEquals("OWNER",CommunityNetwork.rankDisplay("owner"));
+        assertEquals("[MVP+]",CommunityNetwork.rankDisplay("mvpp"));
+        assertEquals("[VIP+]",CommunityNetwork.rankDisplay("vip_plus"));
+        assertEquals("-",CommunityNetwork.rankDisplay("default"));
+        grantMvpPlus(b);
+        update(c,"UPDATE cct_players SET last_seen_at=NOW(3)-INTERVAL 2 HOUR WHERE player_uuid=UUID_TO_BIN(?)",a);
+        update(c,"DELETE FROM cct_presence WHERE uid=?",a);
+        String onlineProfile=CommunityNetwork.profileSummary(c,b,ignored->"2025-01-01");
+        assertTrue(onlineProfile.contains(" · [MVP+] · "));
+        assertTrue(onlineProfile.contains(" · 在线 · 2025-01-01"));
+        assertFalse(onlineProfile.contains("限时点券"));
+        String offlineProfile=CommunityNetwork.profileSummary(c,a,ignored->"2024-09-01");
+        assertTrue(offlineProfile.contains(" · 离线（2 小时前） · 2024-09-01"));
+    }
+
+    @Test void batchAndExpiry()throws Exception{
+        String a=user().substring(0,8),b=user().substring(0,8),names=a+","+b+","+a;
+        String[] args={"wallet","give",names,"30","12h"};
+        assertTrue(TicketCommands.execute(c,"console",args).startsWith("预览 2 人"));
+        String[] check={"wallet","check",a};
+        assertTrue(TicketCommands.execute(c,"console",check).endsWith("：0"));
+        assertTrue(TicketCommands.execute(c,"console",new String[]{"wallet","give",names,"30","12h","确认"}).contains("共 60"));
+        assertTrue(TicketCommands.execute(c,"console",check).contains("：30"));
+        assertThrows(Refused.class,()->TicketCommands.execute(c,"console",new String[]{"wallet","give",a,"5","0"}));
+        var now=java.time.Instant.parse("2026-12-13T00:00:00Z");
+        assertEquals(now.plusSeconds(1800),TicketCommands.expiry("2026-12-13T08:30",now));
+        assertEquals(now.plusSeconds(1800),TicketCommands.expiry("30m",now));
+        assertEquals(now.plusSeconds(86400),TicketCommands.expiry("1",now));
+    }
+    @Test void onlineOnlyAndBusy()throws Exception{
+        String a=user(),b=user(),an=a.substring(0,8),bn=b.substring(0,8);
+        update(c,"INSERT INTO cct_presence(uid,node,public_name,updated) VALUES(?,'lobby',?,UTC_TIMESTAMP()),(?,'login',?,UTC_TIMESTAMP())",a,an,b,bn);
+        TicketCommands.execute(c,"console",new String[]{"wallet","give","@online","11","1d","确认"});
+        assertTrue(TicketCommands.execute(c,"console",new String[]{"wallet","check",an}).contains("：11"));
+        assertTrue(TicketCommands.execute(c,"console",new String[]{"wallet","check",bn}).endsWith("：0"));
+        assertTrue(TicketCommands.execute(c,"console",new String[]{"wallet","give","@all","3","1d"}).startsWith("预览"));
+        groups.friend(c,a,"setting","5");
+        assertTrue(SocialDirectory.read(c,List.of(an)).get(an).busy());
+        update(c,"SET time_zone='+08:00'");
+        update(c,"UPDATE cct_players SET last_seen_at=NOW()-INTERVAL 9 HOUR WHERE player_uuid=UUID_TO_BIN(?)",b);
+        assertEquals("9 小时前",CommunityMenus.card(c,b)[9]);
     }
 }

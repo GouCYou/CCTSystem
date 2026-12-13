@@ -23,7 +23,7 @@ final class CommunityGroups {
     }
     String friend(Connection c,String uid,String action,String name)throws SQLException{
         if(action.equals("setting")){
-            check(Set.of("0","1","2","3","4","101").contains(name),"无效设置");
+            check(Set.of("0","1","2","3","4","5","101").contains(name),"无效设置");
             int key=Integer.parseInt(name);
             update(c,"REPLACE INTO cct_social_preferences VALUES(?,?,?)",uid,key,!setting(c,uid,key));
             if(key==101)return setting(c,uid,key)?"已关闭好友上下线提醒。":"已开启好友上下线提醒。";
@@ -175,7 +175,10 @@ final class CommunityGroups {
                         }
                         default->op;
                     };
-                    if(next.equals("leader"))update(c,"UPDATE cct_members SET role='member' WHERE gid=? AND uid=?",id,uid);
+                    if(next.equals("leader")){
+                        if(guild)check(RankGate.allows(RankGate.active(c,UUID.fromString(target)),GUILD_RANK),"对方需要 MVP 及以上会员才能接任公会会长");
+                        update(c,"UPDATE cct_members SET role='member' WHERE gid=? AND uid=?",id,uid);
+                    }
                     update(c,"UPDATE cct_members SET role=? WHERE gid=? AND uid=?",next,id,target);
                     response=value+" 现在是"+(guild?role(next):partyRole(next))+"。";
                     broadcast(c,id,uid,response);
