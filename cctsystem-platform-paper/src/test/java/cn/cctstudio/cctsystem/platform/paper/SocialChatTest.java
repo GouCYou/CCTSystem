@@ -46,6 +46,11 @@ class SocialChatTest {
         assertTrue(commands(line).isEmpty());
         assertTrue(line.toString().contains("hello | &4text"));
         assertTrue(SocialChat.message("@friend|Alex",Component.text("[MVP+] Alex")).toString().contains("[MVP+] Alex"));
+        assertEquals("Alex",SocialChat.actor("@guild|星辰|Alex"));
+        assertEquals("",SocialChat.actor("@guild|星辰"));
+        var invite=SocialChat.message("@guild|星辰|Alex",Component.text("[MVP+] Alex"));
+        assertEquals(List.of("/cct guild accept 星辰","/cct guild deny 星辰"),commands(invite));
+        assertTrue(invite.toString().contains("[MVP+] Alex")&&invite.toString().contains("星辰")&&invite.toString().contains("aqua"));
     }
     @Test void configuredSlotsAndGuildGate(){
         var positions=CommunityMenus.shopSlots(new int[]{-1,19,19,45,9,44,4});

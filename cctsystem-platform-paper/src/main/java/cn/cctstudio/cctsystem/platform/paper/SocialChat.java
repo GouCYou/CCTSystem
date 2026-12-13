@@ -29,13 +29,15 @@ final class SocialChat {
             notifications|切换好友上下线提醒
             remove <玩家>|删除好友
             jump <玩家>|前往好友所在服务器
-            privacy|设置好友隐私
+            privacy|设置状态与隐私
+            setting 5|切换在线与忙碌
             menu|打开好友菜单
             """:guild?"""
             list [页码]|查看公会成员
             chat [消息]|切换频道或发送一条公会消息
             menu|打开公会菜单
             create <名称>|创建公会
+            info [公会名]|查看公会资料
             browse|浏览公开公会
             join <公会>|申请加入公会
             invite <玩家>|邀请玩家
@@ -55,6 +57,8 @@ final class SocialChat {
             disband|确认解散公会
             """:"""
             invite <玩家>|邀请玩家，也可用 /p 玩家名
+            fight|在决斗服打开队伍对战
+            match <队长>|在决斗服挑战其他队伍
             jump <队员>|前往队员所在子服
             summon <队员>|邀请队员来此子服
             accept <玩家>|接受派对邀请
@@ -83,7 +87,11 @@ final class SocialChat {
     }
     static Component message(String raw){return message(raw,null);}
     static String actor(String raw){
-        if(!raw.startsWith("@")||raw.startsWith("@guild|")||raw.indexOf('|')<0)return "";
+        if(!raw.startsWith("@")||raw.indexOf('|')<0)return "";
+        if(raw.startsWith("@guild|")){
+            String[] parts=raw.split("\\|",-1);
+            return parts.length>=3?parts[2]:"";
+        }
         return raw.substring(raw.indexOf('|')+1);
     }
     static Component message(String raw,Component ranked){
@@ -96,7 +104,22 @@ final class SocialChat {
         }
         if(raw.startsWith("["))return text(raw);
         String[] parts=raw.split("\\|",-1);
-        if(parts.length!=2||!parts[1].matches("[\\p{L}\\p{N}_.~-]{1,32}"))return frame(text(raw,YELLOW));
+        if(parts[0].equals("@guild")&&(parts.length==2||parts.length==3)&&parts[1].matches("[\\p{L}\\p{N}_.~-]{1,32}")){
+            String guildName=parts[1];
+            Component guildTitle=text(guildName,AQUA);
+            Component header;
+            if(parts.length==3&&!parts[2].isBlank()){
+                Component inviter=ranked==null?text(parts[2],WHITE):ranked;
+                header=inviter.append(text(" 邀请你加入公会 ",YELLOW)).append(guildTitle).append(text("！",YELLOW));
+            }else{
+                header=text("公会 ",YELLOW).append(guildTitle).append(text(" 邀请你加入！",YELLOW));
+            }
+            header=header.append(text(" 邀请有效期为 24 小时。",GRAY));
+            Component buttons=button("[接受]",GREEN,"guild accept "+guildName,"点击接受")
+                .append(text("  ")).append(button("[拒绝]",RED,"guild deny "+guildName,"点击拒绝"));
+            return frame(header.appendNewline().append(buttons));
+        }
+        if(parts.length!=2||!parts[1].matches("[\\p{L}\\p{N}_.~-]{1,32}"))return frame(raw.contains("&")?CommunityMenus.text("&e"+raw):text(raw,YELLOW));
         String name=parts[1];
         Component player=ranked==null?text(name,GRAY):ranked;
         if(parts[0].equals("@partyOn")||parts[0].equals("@partyOff")){
@@ -148,6 +171,7 @@ final class SocialChat {
             Component title=r.length>10?CommunityMenus.text(r[10]):text(r[0],GRAY);
             if(kind.equals("party")&&r.length>10)state+="  "+(r[8]==null?"离线":r[8]);
             if(friends&&r.length>10)state=r[8]==null?"离线":"正在"+r[8];
+            if(r.length>11&&r[8]!=null&&Boolean.parseBoolean(r[11]))state+="  忙碌";
             body.appendNewline().append(title.clickEvent(ClickEvent.runCommand("/cct "+r[2])).hoverEvent(text("点击查看玩家资料",YELLOW)))
                 .append(text("  "+state,state.equals("离线")?GRAY:GREEN));
         }

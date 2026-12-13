@@ -140,7 +140,48 @@ final class CommunityMenus implements Listener {
             });
         });
     }
-    @EventHandler public void join(PlayerJoinEvent e){refresh(e.getPlayer(),null);}
+    @EventHandler public void join(PlayerJoinEvent e){
+        Player p=e.getPlayer();
+        refresh(p,null);
+        if(network!=null&&!network.node.equals("login")){
+            Bukkit.getScheduler().runTaskLater(plugin,()->{if(p.isOnline())remindPending(p);},15L);
+        }
+    }
+    void remindPending(Player p){
+        String uid=p.getUniqueId().toString();
+        db.tx(c->{
+            List<String> reminders=new ArrayList<>();
+            for(var row:rows(c,"""
+                SELECT p.current_name FROM cct_friends f
+                JOIN cct_players p ON p.player_uuid=UUID_TO_BIN(f.sender)
+                WHERE (f.a=? OR f.b=?) AND f.state='pending' AND f.sender<>? AND f.expires_at>UTC_TIMESTAMP()
+                ORDER BY f.expires_at DESC
+                """,uid,uid,uid)){
+                if(row[0]!=null&&!row[0].isBlank())reminders.add("@friend|"+row[0]);
+            }
+            for(var row:rows(c,"""
+                SELECT g.name,COALESCE(p.current_name,'') FROM cct_group_requests r
+                JOIN cct_groups g ON g.id=r.gid
+                LEFT JOIN cct_players p ON p.player_uuid=UUID_TO_BIN(r.inviter)
+                WHERE r.uid=? AND r.mode='invite' AND g.kind='guild' AND g.closing IS NULL AND r.expires>UTC_TIMESTAMP()
+                  AND NOT EXISTS (SELECT 1 FROM cct_members m WHERE m.uid=? AND m.kind='guild' AND m.role<>'pending')
+                ORDER BY r.expires DESC
+                """,uid,uid)){
+                if(row[0]!=null&&!row[0].isBlank())
+                    reminders.add(row[1].isBlank()?"@guild|"+row[0]:"@guild|"+row[0]+"|"+row[1]);
+            }
+            if(!reminders.isEmpty()){
+                update(c,"DELETE FROM cct_social_inbox WHERE uid=? AND (message LIKE '@friend|%' OR message LIKE '@guild|%')",uid);
+            }
+            return reminders;
+        }).whenComplete((reminders,error)->{
+            if(error!=null||reminders==null||reminders.isEmpty()||!plugin.isEnabled())return;
+            Bukkit.getScheduler().runTask(plugin,()->{
+                if(!p.isOnline())return;
+                for(String raw:reminders)socialMessage(p,raw);
+            });
+        });
+    }
     @EventHandler public void quit(PlayerQuitEvent e){var id=e.getPlayer().getUniqueId();profiles.remove(id);tags.remove(id);temporary.remove(id);summaries.remove(id);}
     void refresh(Player p,Runnable done){
         UUID id=p.getUniqueId();String uid=id.toString();
@@ -367,7 +408,7 @@ final class CommunityMenus implements Listener {
         async(viewer,db.tx(c->guildCard(c,uid,name)),r->{
             Page g=social(viewer,"公会资料",3);
             String mode=switch(r[4]){case "open"->"自由加入";case "apply"->"申请加入";default->"仅限邀请";};
-            g.inv.setItem(22,SocialNav.item(Material.SHIELD,"&a"+r[0],"会长： &b"+r[6],
+            g.inv.setItem(22,SocialNav.item(Material.SHIELD,"&b"+r[0],"会长： &b"+r[6],
                 "公会等级： &6"+r[1],"累计经验： &b"+r[2],"公会简称： &e"+(r[3].isBlank()?"无":"["+r[3]+"]"),
                 "公会人数： &b"+r[7]+" &7/ "+groups.caps.get(Integer.parseInt(r[1])-1),"在线人数： &a"+r[8],"加入方式： &e"+mode));
             if(r[10].equals(r[9]))g.cmd(31,Material.BOOK,"查看成员","guild");
@@ -759,7 +800,7 @@ final class CommunityMenus implements Listener {
             guildInfo(p,value);
         }else if(kind.equals("guild")&&op.equals("create")){
             if(!value.matches("[一-鿿a-zA-Z0-9_]{2,16}"))p.sendMessage(text("&e请输入 2 至 16 字公会名，可使用中文、英文、数字和下划线。"));
-            else guildCreator(p,()->confirm(p,"创建公会 "+value,new Purchase(UUID.randomUUID(),p.getUniqueId(),"guild.create",config.getInt("guild.price",50),false,"guild",value)));
+            else guildCreator(p,()->confirm(p,"创建公会 &b"+value,new Purchase(UUID.randomUUID(),p.getUniqueId(),"guild.create",config.getInt("guild.price",50),false,"guild",value)));
         }else if(op.equals("chat"))network.chat(p,kind,value);
         else if(kind.equals("guild")&&op.equals("motd")&&value.isBlank())async(p,db.tx(c->{
             var info=group(c,uid,kind,false);check(info!=null,"尚未加入公会");return info;
@@ -835,7 +876,7 @@ final class CommunityMenus implements Listener {
             g.put(24,Material.EXPERIENCE_BOTTLE,"公会任务",()->tasks(p,team),"&e查看每日进度！");
             if(SocialRows.can(team,"approve"))g.cmd(25,Material.PAPER,"入会申请","guild requests","&e点击审核！");
             g.cmd(26,Material.NAME_TAG,yes(team[9])?"取下简称":"佩戴简称","guild wear","简称： &e"+(team[6].isBlank()?"未设置":"["+team[6]+"]"),"公会达到 5 级后开放");
-            g.put(31,Material.OAK_SIGN,team[11],()->settings(p,kind,team),
+            g.put(31,Material.OAK_SIGN,"&b"+team[11],()->settings(p,kind,team),
                 "等级： &6"+team[2],"累计经验： &b"+team[13],population,"职位： &b"+role(team[1]),"公会币： &6"+team[7],
                 "公告： &f"+(team[5].isBlank()?"暂无公告":team[5]),team[12]==null?"":"&c正在等待解散","&e点击查看设置！");
         }else{
@@ -899,7 +940,7 @@ final class CommunityMenus implements Listener {
         }
         g.put(40,Material.WRITTEN_BOOK,"公告预览",()->{
             if((team[14]+team[15]+team[16]).isBlank()){p.sendMessage(text("&e暂无进服公告"));return;}
-            Component msg=text("&2&m---------------------------------------------").appendNewline().append(text("&a公会公告  &6"+team[11]));
+            Component msg=text("&2&m---------------------------------------------").appendNewline().append(text("&a公会公告  &b"+team[11]));
             for(int n=14;n<=16;n++)if(!team[n].isBlank())msg=msg.appendNewline().append(text("&f"+team[n]));
             p.sendMessage(msg.appendNewline().append(text("&2&m---------------------------------------------")));
         },"登录后向公会成员显示","&e点击预览！");

@@ -110,7 +110,7 @@ final class CommunityGroups {
                     }
                 }
                 join(c,target[0],uid,kind,Integer.parseInt(target[2]));
-                return guild?"你加入了公会 "+value+"！":"@accepted|"+value;
+                return guild?"你加入了公会 &b"+value+"&e！":"@accepted|"+value;
             }
         }
         String id=g[0];int lvl=Integer.parseInt(g[2]);boolean leader=g[1].equals("leader");
@@ -133,16 +133,16 @@ final class CommunityGroups {
                 check(!to.equals(uid)&&!blocked(c,to,uid),"无法邀请");
                 if(!guild&&setting(c,to,1))check(one(c,"SELECT 1 FROM cct_friends WHERE a=LEAST(?,?) AND b=GREATEST(?,?) AND state='friends'",uid,to,uid,to)!=null,"对方仅接收好友邀请");
                 check(one(c,"SELECT 1 FROM cct_members WHERE kind=? AND uid=?",kind,to)==null,"对方已经加入其他"+(guild?"公会":"派对"));
-                if(guild)request(c,id,to,"invite");
-                else update(c,"REPLACE INTO cct_group_requests VALUES(?,?,'invite',UTC_TIMESTAMP()+INTERVAL 60 SECOND)",id,to);
-                notify(c,to,guild?"@guild|"+g[11]:"@party|"+playerName(c,uid));
-                response=guild?"已邀请 "+value+" 加入公会。":"@invited|"+value;
+                if(guild)request(c,id,to,"invite",uid);
+                else update(c,"REPLACE INTO cct_group_requests(gid,uid,mode,expires,inviter) VALUES(?,?,'invite',UTC_TIMESTAMP()+INTERVAL 60 SECOND,?)",id,to,uid);
+                notify(c,to,guild?"@guild|"+g[11]+"|"+playerName(c,uid):"@party|"+playerName(c,uid));
+                response=guild?"已邀请 "+value+" 加入公会 &b"+g[11]+"&e。":"@invited|"+value;
             }
             case "approve","reject"->{
                 String target=lookup(c,value);
                 check(update(c,"DELETE FROM cct_group_requests WHERE gid=? AND uid=? AND mode='apply' AND expires>UTC_TIMESTAMP()",id,target)==1,"申请不存在");
                 if(op.equals("approve"))join(c,id,target,kind,lvl);
-                notify(c,target,op.equals("approve")?"你加入了公会 "+g[11]+"！":"公会 "+g[11]+" 拒绝了你的申请。");
+                notify(c,target,op.equals("approve")?"你加入了公会 &b"+g[11]+"&e！":"公会 &b"+g[11]+" &e拒绝了你的申请。");
             }
             case "leave"->{
                 if(!guild)broadcast(c,id,uid,"@left|"+playerName(c,uid));
@@ -234,7 +234,10 @@ final class CommunityGroups {
         update(c,"INSERT INTO cct_social_inbox(uid,message,expires) VALUES(?,?,TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP()))",uid,text,text.startsWith("@party|")?60:300);
     }
     private void request(Connection c,String id,String uid,String mode)throws SQLException{
-        update(c,"REPLACE INTO cct_group_requests VALUES(?,?,?,UTC_TIMESTAMP()+INTERVAL 24 HOUR)",id,uid,mode);
+        request(c,id,uid,mode,null);
+    }
+    private void request(Connection c,String id,String uid,String mode,String inviter)throws SQLException{
+        update(c,"REPLACE INTO cct_group_requests(gid,uid,mode,expires,inviter) VALUES(?,?,?,UTC_TIMESTAMP()+INTERVAL 24 HOUR,?)",id,uid,mode,inviter);
     }
     private void join(Connection c,String id,String uid,String kind,int level)throws SQLException{
         int capacity=kind.equals("guild")?caps.get(level-1):20;
