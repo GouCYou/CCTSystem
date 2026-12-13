@@ -233,7 +233,7 @@ final class PaperChatMention implements Listener {
     void selectColor(Player player, MentionColorPreset preset) {
         UUID uuid = player.getUniqueId();
         if(!allowed(uuid,preset)){
-            player.sendMessage(CommunityMenus.text("&7需要 "+RankGate.label(preset.requiredRank())+" &7！"));
+            player.sendMessage(CommunityMenus.text("&c需要 "+RankGate.label(preset.requiredRank())+" &c及以上才能使用此艾特配色！"));
             return;
         }
         playerColors.put(uuid, preset);

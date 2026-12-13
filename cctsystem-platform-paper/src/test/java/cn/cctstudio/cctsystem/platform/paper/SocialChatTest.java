@@ -56,6 +56,10 @@ class SocialChatTest {
         assertTrue(Arrays.stream(positions).allMatch(i->i>=9&&i<45));
         assertFalse(CommunityMenus.bar(new String[]{"1","0","0"}).contains("未设置目标"));
         assertTrue(RankGate.allows("mvp",CommunityDb.GUILD_RANK));
+        assertTrue(RankGate.allows("helper",CommunityDb.GUILD_RANK));
+        assertTrue(RankGate.allows("mod","mvpp"));
+        assertTrue(RankGate.allows("admin","mvpp"));
+        assertTrue(RankGate.allows("owner","mvpp"));
         assertFalse(RankGate.allows("vip_plus",CommunityDb.GUILD_RANK));
     }
     @Test void ranksAndLayout(){

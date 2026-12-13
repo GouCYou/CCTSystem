@@ -165,8 +165,9 @@ final class CommunityMenus implements Listener {
     }
     void guildCreator(Player player,Runnable proceed){
         async(player,db.tx(c->RankGate.active(c,player.getUniqueId())),rank->{
-            if(RankGate.allows(rank,GUILD_RANK))proceed.run();
-            else player.sendMessage(text("&7需要 "+RankGate.label(GUILD_RANK)+" &7！"));
+            String effective=RankGate.highest(rank,titles.memberRank(player.getUniqueId()));
+            if(RankGate.allows(effective,GUILD_RANK))proceed.run();
+            else player.sendMessage(text("&c需要 "+RankGate.label(GUILD_RANK)+" &c及以上会员才能创建公会！"));
         });
     }
     void lore(Player p,List<Component> lines){
@@ -897,7 +898,7 @@ final class CommunityMenus implements Listener {
             if(edit)g.danger(slot+9,Material.RED_DYE,"清空第 "+i+" 行",cmd,"guild motd",line);
         }
         g.put(40,Material.WRITTEN_BOOK,"公告预览",()->{
-            if((team[14]+team[15]+team[16]).isBlank()){p.sendMessage(text("&7暂无进服公告"));return;}
+            if((team[14]+team[15]+team[16]).isBlank()){p.sendMessage(text("&e暂无进服公告"));return;}
             Component msg=text("&2&m---------------------------------------------").appendNewline().append(text("&a公会公告  &6"+team[11]));
             for(int n=14;n<=16;n++)if(!team[n].isBlank())msg=msg.appendNewline().append(text("&f"+team[n]));
             p.sendMessage(msg.appendNewline().append(text("&2&m---------------------------------------------")));
