@@ -35,8 +35,8 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 
 final class VelocityPremiumLogin implements SimpleCommand {
-    private static final Component INVALID = Component.text("正版验证未完成。请检查启动器的正版登录状态后重连。"
-        + "如果需要使用密码登录，请用离线模式连接，或联系管理员。");
+    private static final Component INVALID = Component.text("正版验证未完成.请检查启动器的正版登录状态后重连."
+        + "如果需要使用密码登录，请用离线模式连接，或联系管理员.");
     private final RegisteredServer loginServer;
     private final ProxyServer proxy;
     private final String lobby;
@@ -68,7 +68,7 @@ final class VelocityPremiumLogin implements SimpleCommand {
             Instant now = Instant.now();
             passwordOverrides.values().removeIf(expiry -> !expiry.isAfter(now));
             passwordOverrides.put(name, now.plusSeconds(600));
-            source.sendMessage(Component.text("已为 " + arguments[1] + " 开放 10 分钟密码登录。"));
+            source.sendMessage(Component.text("已为 " + arguments[1] + " 开放 10 分钟密码登录."));
             return;
         }
         if (!(source instanceof Player player)) {
@@ -81,7 +81,7 @@ final class VelocityPremiumLogin implements SimpleCommand {
             || !PremiumLoginProof.offlineUuid(player.getUsername()).equals(player.getUniqueId())
             || connection.isEmpty() || loginServer.getServerInfo().getName().equalsIgnoreCase(
                 connection.get().getServerInfo().getName())) {
-            player.sendMessage(green("请先完成登录，再开启 Java 正版账号绑定。"));
+            player.sendMessage(green("请先完成登录，再开启 Java 正版账号绑定."));
             return;
         }
         if (arguments.length == 1 && arguments[0].equalsIgnoreCase("unbind")) {
@@ -142,7 +142,7 @@ final class VelocityPremiumLogin implements SimpleCommand {
         unlinkPrompts.values().removeIf(prompt -> !prompt.expiresAt().isAfter(now));
         UUID token = UUID.randomUUID();
         unlinkPrompts.put(player.getUniqueId(), new UnlinkPrompt(token, player, now.plusSeconds(60)));
-        player.sendMessage(green("解绑后，下次登录需要输入 AuthMe 密码。"));
+        player.sendMessage(green("解绑后，下次登录需要输入 AuthMe 密码."));
         player.sendMessage(green("[确认解绑 Java 正版账号]")
             .clickEvent(ClickEvent.runCommand("/premium unbind confirm " + token)));
     }
@@ -152,7 +152,7 @@ final class VelocityPremiumLogin implements SimpleCommand {
         UnlinkPrompt prompt = unlinkPrompts.get(playerId);
         if (prompt == null || prompt.player() != player || !prompt.token().toString().equals(token)
             || !prompt.expiresAt().isAfter(Instant.now()) || !unlinkPrompts.remove(playerId, prompt)) {
-            player.sendMessage(green("确认已失效，请重新打开导航或输入 /premium unbind。"));
+            player.sendMessage(green("确认已失效，请重新打开导航或输入 /premium unbind."));
             return;
         }
         CompletableFuture.runAsync(() -> {
@@ -162,10 +162,10 @@ final class VelocityPremiumLogin implements SimpleCommand {
                 var database = runtime.providers().find(DatabaseProvider.KEY).orElseThrow();
                 if (new PremiumLoginStore(database).unlink(playerId, player.getUsername())) {
                     requests.remove(player.getUsername());
-                    player.sendMessage(green("Java 正版账号已解绑，下次登录请使用原来的 AuthMe 密码。"));
-                } else player.sendMessage(green("此游戏账号当前没有绑定 Java 正版。"));
+                    player.sendMessage(green("Java 正版账号已解绑，下次登录请使用原来的 AuthMe 密码."));
+                } else player.sendMessage(green("此游戏账号当前没有绑定 Java 正版."));
             } catch (SQLException | RuntimeException failure) {
-                player.sendMessage(green("暂时无法解绑 Java 正版账号，请稍后再试。"));
+                player.sendMessage(green("暂时无法解绑 Java 正版账号，请稍后再试."));
             }
         }, runtime.executors().blocking());
     }
@@ -173,17 +173,17 @@ final class VelocityPremiumLogin implements SimpleCommand {
     private void transferForBinding(Player player) {
         var destination = proxy.getServer(lobby);
         if (destination.isEmpty()) {
-            player.sendMessage(green("暂时无法进入大厅，请稍后重新发起正版绑定。"));
+            player.sendMessage(green("暂时无法进入大厅，请稍后重新发起正版绑定."));
             return;
         }
         UUID playerId = player.getUniqueId();
         if (!lobbyTransfers.add(playerId)) return;
-        player.sendMessage(green("正在前往大厅，抵达后将自动开始 Java 正版账号绑定。"));
+        player.sendMessage(green("正在前往大厅，抵达后将自动开始 Java 正版账号绑定."));
         try {
             player.createConnectionRequest(destination.get()).connect().whenComplete((result, failure) -> {
                 if (failure != null || ((result == null || !result.isSuccessful()) && !inLobby(player))) {
                     lobbyTransfers.remove(playerId);
-                    if (player.isActive()) player.sendMessage(green("暂时无法进入大厅，请稍后重新发起正版绑定。"));
+                    if (player.isActive()) player.sendMessage(green("暂时无法进入大厅，请稍后重新发起正版绑定."));
                     return;
                 }
                 // Let the destination finish its join before sending the binding prompt.
@@ -194,7 +194,7 @@ final class VelocityPremiumLogin implements SimpleCommand {
             });
         } catch (RuntimeException failure) {
             lobbyTransfers.remove(playerId);
-            if (player.isActive()) player.sendMessage(green("暂时无法进入大厅，请稍后重新发起正版绑定。"));
+            if (player.isActive()) player.sendMessage(green("暂时无法进入大厅，请稍后重新发起正版绑定."));
         }
     }
 
@@ -210,25 +210,25 @@ final class VelocityPremiumLogin implements SimpleCommand {
             if (!inLobby(player)) return;
             try {
                 if (database != null && new PremiumLoginStore(database).linkedMojangUuid(player.getUsername()).isPresent()) {
-                    player.sendMessage(green("此账号已完成正版绑定。使用 Java 正版客户端连接原地址即可免密登录。"));
+                    player.sendMessage(green("此账号已完成正版绑定.使用 Java 正版客户端连接原地址即可免密登录."));
                     return;
                 }
                 if (database == null) throw new SQLException("Java login database is not ready");
                 if (requireSocialBinding && !SocialBindingLookup.isBound(database, player.getUniqueId())) {
-                    player.sendMessage(green("请先绑定 QQ 或 Discord，再绑定 Java 正版账号。"));
+                    player.sendMessage(green("请先绑定 QQ 或 Discord，再绑定 Java 正版账号."));
                     return;
                 }
             } catch (SQLException exception) {
-                player.sendMessage(green("暂时无法开启正版绑定，请稍后再试。"));
+                player.sendMessage(green("暂时无法开启正版绑定，请稍后再试."));
                 return;
             }
             if (!inLobby(player)) return;
             Instant now = Instant.now();
             requests.values().removeIf(request -> !request.expiresAt().isAfter(now));
             requests.put(player.getUsername(), new BindingRequest(address, now.toEpochMilli(), now.plusSeconds(180)));
-            player.sendMessage(green("正版绑定已申请。请在 3 分钟内使用 Java 正版客户端重连当前地址，"
-                + "再输入原来的登录密码完成绑定。以后使用离线启动器仍可用密码登录。"
-                + "若客户端提示会话无效，请切换启动器的离线模式或联系管理员。"));
+            player.sendMessage(green("正版绑定已申请.请在 3 分钟内使用 Java 正版客户端重连当前地址，"
+                + "再输入原来的登录密码完成绑定.以后使用离线启动器仍可用密码登录."
+                + "若客户端提示会话无效，请切换启动器的离线模式或联系管理员."));
         }, runtime.executors().blocking());
     }
 

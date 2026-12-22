@@ -14,7 +14,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 final class PaperFriendMessages implements Listener {
     static final Set<String> MSG_COMMANDS = Set.of(
         "msg", "tell", "w", "whisper", "message", "pm", "m",
-        "emsg", "etell", "ew", "ewhisper", "emessage", "epm", "em"
+        "emsg", "etell", "ew", "ewhisper", "emessage", "epm"
     );
     static final Set<String> REPLY_COMMANDS = Set.of(
         "r", "reply", "er", "ereply"

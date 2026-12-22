@@ -67,7 +67,14 @@ final class PaperChatMention implements Listener {
     private final Map<UUID, Set<String>> syncedCompletions = new ConcurrentHashMap<>();
     private final Map<UUID, MentionColorPreset> playerColors = new ConcurrentHashMap<>();
 
+    private final cn.cctstudio.cctsystem.core.config.MembershipConfig membership;
+
+    private String requiredRank(MentionColorPreset preset) {
+        return membership.mentionRank(preset.ordinal());
+    }
+
     PaperChatMention(
+        cn.cctstudio.cctsystem.core.config.MembershipConfig membership,
         JavaPlugin plugin,
         PaperNicknameService nicknames,
         PaperVanishService vanish,
@@ -76,6 +83,7 @@ final class PaperChatMention implements Listener {
         Executor blockingExecutor,
         CctLogger logger
     ) {
+        this.membership = membership;
         this.plugin = plugin;
         this.nicknames = nicknames;
         this.vanish = vanish;
@@ -90,7 +98,7 @@ final class PaperChatMention implements Listener {
     }
 
     private boolean allowed(UUID id,MentionColorPreset preset){
-        return preset==MentionColorPreset.defaultPreset()||RankGate.allows(nicknames.memberRank(id),preset.requiredRank());
+        return preset==MentionColorPreset.defaultPreset()||RankGate.allows(nicknames.memberRank(id),requiredRank(preset));
     }
     MentionColorPreset presetOf(UUID uuid) {
         var chosen=playerColors.getOrDefault(uuid, MentionColorPreset.defaultPreset());
@@ -167,7 +175,7 @@ final class PaperChatMention implements Listener {
             List<Component> lore = new ArrayList<>();
             lore.add(CommunityMenus.text("&7预览效果  ").append(preset.render(mentionText)));
             if(preset!=MentionColorPreset.defaultPreset()){
-                lore.add(CommunityMenus.text("&7需要 "+RankGate.label(preset.requiredRank())+" &7！"));
+                lore.add(CommunityMenus.text("&7需要 "+RankGate.label(requiredRank(preset))+" &7！"));
             }
             lore.add(CommunityMenus.text(""));
             lore.add(CommunityMenus.text(selected?"&a当前正在使用":
@@ -233,7 +241,7 @@ final class PaperChatMention implements Listener {
     void selectColor(Player player, MentionColorPreset preset) {
         UUID uuid = player.getUniqueId();
         if(!allowed(uuid,preset)){
-            player.sendMessage(CommunityMenus.text("&c需要 "+RankGate.label(preset.requiredRank())+" &c及以上才能使用此艾特配色！"));
+            player.sendMessage(CommunityMenus.text("&c需要 "+RankGate.label(requiredRank(preset))+" &c及以上才能使用此艾特配色！"));
             return;
         }
         playerColors.put(uuid, preset);
@@ -374,7 +382,22 @@ final class PaperChatMention implements Listener {
         if (!result.matched()) {
             return;
         }
-        event.message(result.component());
+        if (plugin.getServer().getPluginManager().isPluginEnabled("ChatFormatter")) {
+            // ChatFormatter 1.3.5 serializes event.message() to legacy colors and applies
+            // sender permissions. Keep user input untouched and decorate the final output.
+            var renderer = event.renderer();
+            Map<String, Component> highlights = new HashMap<>();
+            for (String key : result.mentionedKeys()) {
+                highlights.put(key, gradient("@" + visibleNames.get(key), visiblePresets.get(key)));
+            }
+            if (result.mentionedAll()) {
+                highlights.put(NetworkMention.ALL_TOKEN_TEXT, gradient(NetworkMention.ALL_MENTION, senderPreset));
+            }
+            event.renderer((source, display, message, viewer) ->
+                highlightRendered(renderer.render(source, display, message, viewer), highlights));
+        } else {
+            event.message(result.component());
+        }
 
         String senderName = effectiveDisplayName(sender);
         UUID senderUuid = sender.getUniqueId();
@@ -531,6 +554,14 @@ final class PaperChatMention implements Listener {
             matchedWords.addAll(tail.matchedWords());
         }
         return new ReloadingChatFilter.Result(rebuilt.toString(), List.copyOf(matchedWords));
+    }
+
+    static Component highlightRendered(Component formatted, Map<String, Component> highlights) {
+        return formatted.replaceText(config -> config.match(NetworkMention.TOKEN_WITH_ALL)
+            .replacement((match, original) -> {
+                Component highlight = highlights.get(match.group(1).toLowerCase(Locale.ROOT));
+                return highlight == null ? original.build() : highlight;
+            }));
     }
 
     static MentionResult formatMentions(String raw, Map<String, String> onlineNamesByLower) {

@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS cct_survival_flight_quota (
+    uid CHAR(36) NOT NULL PRIMARY KEY,
+    reset_date DATE NOT NULL,
+    granted_quota INT NOT NULL,
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

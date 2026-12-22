@@ -13,14 +13,35 @@ import static cn.cctstudio.cctsystem.platform.paper.CommunityDb.*;
 /** Read the immutable lobby catalog. Website purchases share the game reservation and fulfilment path. */
 final class CommunityWeb {
     private static final ObjectMapper JSON = new ObjectMapper();
-    record Product(String sku, String section, String name, String icon, int price, boolean temporary,
-                   String type, String value,String requiredRank) {
+    record Product(
+        String sku, String section, String name, String icon, int price, boolean temporary,
+        String type, String value, String requiredRank,
+        String boxType, String paymentPolicy, String weeklyGroup, int weeklyLimit, int weeklyUnits, String ruleVersion
+    ) {
+        Product {
+            if (paymentPolicy == null || paymentPolicy.isBlank()) {
+                paymentPolicy = temporary ? POLICY_ALLOW_TEMPORARY : POLICY_STANDARD;
+            } else {
+                paymentPolicy = paymentPolicy.toUpperCase(Locale.ROOT);
+            }
+            if (POLICY_ACTIVITY_ONLY.equals(paymentPolicy)) temporary = false;
+            if (weeklyGroup != null && weeklyGroup.isBlank()) weeklyGroup = null;
+            if (boxType != null && boxType.isBlank()) boxType = null;
+        }
+        Product(String sku, String section, String name, String icon, int price, boolean temporary,
+                String type, String value, String requiredRank) {
+            this(sku, section, name, icon, price, temporary, type, value, requiredRank,
+                null, temporary ? POLICY_ALLOW_TEMPORARY : POLICY_STANDARD, null, 0, 0, null);
+        }
         Product(String sku,String section,String name,String icon,int price,boolean temporary,String type,String value){
             this(sku,section,name,icon,price,temporary,type,value,"default");
         }
         String revision() { return hash(toString()).toString(); }
         Purchase order(UUID player, String key) {
-            return new Purchase(hash("web-store:" + player + ":" + key), player, sku, price, temporary, type, value,requiredRank);
+            return new Purchase(
+                hash("web-store:" + player + ":" + key), player, sku, price, temporary, type, value, requiredRank,
+                boxType, paymentPolicy, weeklyGroup, weeklyLimit, weeklyUnits, ruleVersion, key
+            );
         }
     }
     private static UUID hash(String text) { return UUID.nameUUIDFromBytes(text.getBytes(StandardCharsets.UTF_8)); }
@@ -34,9 +55,17 @@ final class CommunityWeb {
             for (String id : menus.keys(root+"products")) {
                 String base = root+"products."+id+".";
                 if (!cfg.getBoolean(base+"enabled",true)) continue;
-                var product = new Product(section+"."+id,cfg.getString(root+"name",section),cfg.getString(base+"name",id),
-                    menus.icon(base).name(),cfg.getInt(base+"price"),cfg.getBoolean(base+"allow-temporary"),
-                    cfg.getString(base+"type",""),cfg.getString(base+"value",""),menus.requiredRank(base));
+                boolean allowTemp = cfg.getBoolean(base+"allow-temporary");
+                String policy = cfg.getString(base+"payment-policy", allowTemp ? POLICY_ALLOW_TEMPORARY : POLICY_STANDARD);
+                var product = new Product(
+                    section+"."+id, cfg.getString(root+"name",section), cfg.getString(base+"name",id),
+                    menus.icon(base).name(), cfg.getInt(base+"price"), allowTemp,
+                    cfg.getString(base+"type",""), cfg.getString(base+"value",""), menus.requiredRank(base),
+                    cfg.getString(base+"box-type", null), policy,
+                    cfg.getString(base+"weekly-group", null), cfg.getInt(base+"weekly-limit", 0),
+                    cfg.getInt(base+"weekly-units", 1),
+                    menus.progression == null ? null : menus.progression.ruleVersion
+                );
                 if (product.price()>0 && product.sku().matches("[a-zA-Z0-9_-]{1,60}\\.[a-zA-Z0-9_-]{1,60}")
                     && Set.of("PREFIX","SUFFIX","MYSTERY_DUST","SURVIVAL_COINS","MYSTERY_BOX").contains(product.type())
                     && !product.value().isBlank() && (Set.of("PREFIX","SUFFIX").contains(product.type()) ||
@@ -49,7 +78,7 @@ final class CommunityWeb {
         var tasks=Map.copyOf(menus.network.tasks);
         router.register("community.overview", payload -> {
             String uid=UUID.fromString(payload.path("playerUuid").asText()).toString();
-            return menus.db.tx(c -> overview(c,uid,menus.groups.caps,tasks,menus.catalog.values()));
+            return menus.db.tx(c -> overview(c,uid,menus.groups.caps,tasks,menus.catalog.values(),menus.progression));
         });
         router.registerCall("store.purchase", call -> {
             var payload=call.payload();
@@ -76,10 +105,17 @@ final class CommunityWeb {
     }
     static ObjectNode overview(Connection c,String uid,List<Integer> caps,Map<String,CommunityNetwork.Task> tasks,
                                Collection<Product> catalog)throws SQLException {
+        return overview(c,uid,caps,tasks,catalog,null);
+    }
+    static ObjectNode overview(Connection c,String uid,List<Integer> caps,Map<String,CommunityNetwork.Task> tasks,
+                               Collection<Product> catalog,ProgressionConfig progression)throws SQLException {
         var out=JSON.createObjectNode();
-        var level=rows(c,"SELECT lvl,xp,goal FROM cct_levels WHERE uid=?",uid);
-        var data=level.isEmpty()?new String[]{"1","0","0"}:level.getFirst();
-        out.put("level",Integer.parseInt(data[0])).put("xp",Long.parseLong(data[1])).put("goal",Long.parseLong(data[2]));
+        var level=rows(c,"SELECT lvl,xp,goal,total_xp FROM cct_levels WHERE uid=?",uid);
+        var data=level.isEmpty()?new String[]{"1","0","10000","0"}:level.getFirst();
+        out.put("level",Integer.parseInt(data[0])).put("xp",Long.parseLong(data[1]))
+            .put("goal",Long.parseLong(data[2])).put("totalXp",Long.parseLong(data[3]));
+        out.put("activityPoints",cn.cctstudio.cctsystem.storage.mysql.ActivityPoints.balance(
+            c,UUID.fromString(uid),cn.cctstudio.cctsystem.storage.mysql.ActivityPoints.PURPOSE_COSMETIC_BOX));
         var tickets=out.putArray("tickets");
         long total=0;
         for (var t:rows(c,"SELECT SUM(available),DATE_FORMAT(expires,'%Y-%m-%dT%H:%i:%s.%fZ') FROM cct_tickets WHERE uid=? AND available>0 AND expires>UTC_TIMESTAMP(3) GROUP BY expires ORDER BY expires",uid)) {
@@ -89,7 +125,7 @@ final class CommunityWeb {
         out.put("temporary",total);
         out.put("friends",count(c,"cct_friends WHERE (a=? OR b=?) AND state='friends'",uid,uid));
         out.put("requests",count(c,"cct_friends WHERE (a=? OR b=?) AND sender<>? AND state='pending' AND expires_at>UTC_TIMESTAMP()",uid,uid,uid));
-        out.put("mail",count(c,"cct_player_mail WHERE player_uuid=UUID_TO_BIN(?) AND read_at IS NULL AND (expires_at IS NULL OR expires_at>?)",uid,System.currentTimeMillis()));
+        out.put("mail",count(c,"cct_player_mail WHERE player_uuid=UUID_TO_BIN(?) AND automatic=FALSE AND deleted_at IS NULL AND read_at IS NULL AND (expires_at IS NULL OR expires_at>?)",uid,System.currentTimeMillis()));
         var party=CommunityGroups.group(c,uid,"party",false);
         out.put("party",party==null?0:count(c,"cct_members WHERE gid=? AND role<>'pending'",party[0]));
         var g=CommunityGroups.group(c,uid,"guild",false);
@@ -101,10 +137,23 @@ final class CommunityWeb {
                 .put("coins",Long.parseLong(g[7])).put("capacity",caps.get(Math.clamp(lvl,1,10)-1))
                 .put("members",count(c,"cct_members WHERE gid=? AND role<>'pending'",g[0]));
             var progress=guild.putArray("tasks");
-            for (var entry:tasks.entrySet()) {
-                String done=one(c,"SELECT progress FROM cct_guild_tasks WHERE gid=? AND task=? AND day_key=?",g[0],entry.getKey(),CommunityNetwork.day());
-                progress.addObject().put("name",entry.getKey()).put("goal",entry.getValue().goal())
-                    .put("coins",entry.getValue().coins()).put("progress",done==null?0:Integer.parseInt(done));
+            if (progression != null && progression.guildEnabled && !progression.legacyGuildTasksEnabled) {
+                for (var snap : GuildProgressionService.currentBoard(c, progression, g[0], java.time.Instant.now())) {
+                    progress.addObject()
+                        .put("name", snap.displayName())
+                        .put("key", snap.templateKey())
+                        .put("periodType", snap.periodType())
+                        .put("goal", snap.goal())
+                        .put("coins", snap.rewardCoins())
+                        .put("xp", snap.rewardXp())
+                        .put("progress", snap.progress());
+                }
+            } else {
+                for (var entry:tasks.entrySet()) {
+                    String done=one(c,"SELECT progress FROM cct_guild_tasks WHERE gid=? AND task=? AND day_key=?",g[0],entry.getKey(),CommunityNetwork.day());
+                    progress.addObject().put("name",entry.getKey()).put("goal",entry.getValue().goal())
+                        .put("coins",entry.getValue().coins()).put("progress",done==null?0:Integer.parseInt(done));
+                }
             }
         }
         var guilds=out.putArray("guilds");
@@ -117,10 +166,13 @@ final class CommunityWeb {
         String rank=RankGate.active(c,UUID.fromString(uid));
         for(var p:catalog) products.addObject().put("sku",p.sku()).put("section",p.section()).put("name",p.name())
             .put("icon",p.icon()).put("price",p.price()).put("temporary",p.temporary()).put("revision",p.revision())
-            .put("requiredRank",p.requiredRank()).put("eligible",RankGate.allows(rank,p.requiredRank())).put("type",p.type()).put("value",p.value());
+            .put("requiredRank",p.requiredRank()).put("eligible",RankGate.allows(rank,p.requiredRank())).put("type",p.type()).put("value",p.value())
+            .put("paymentPolicy",p.paymentPolicy()).put("weeklyLimit",p.weeklyLimit()).put("weeklyUnits",p.weeklyUnits())
+            .put("boxType",p.boxType()==null?"":p.boxType());
         var orders=out.putArray("orders");
-        for(var row:rows(c,"SELECT sku,price,permanent,state FROM cct_shop_orders WHERE uid=? ORDER BY created DESC,id DESC LIMIT 10",uid))
-            orders.addObject().put("sku",row[0]).put("price",Integer.parseInt(row[1])).put("permanent",Integer.parseInt(row[2])).put("state",row[3]);
+        for(var row:rows(c,"SELECT sku,price,permanent,state,delivery_state FROM cct_shop_orders WHERE uid=? ORDER BY created DESC,id DESC LIMIT 10",uid))
+            orders.addObject().put("sku",row[0]).put("price",Integer.parseInt(row[1])).put("permanent",Integer.parseInt(row[2]))
+                .put("state",row[3]).put("deliveryState",row[4]);
         return out;
     }
 }

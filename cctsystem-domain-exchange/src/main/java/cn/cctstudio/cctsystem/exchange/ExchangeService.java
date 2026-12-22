@@ -13,4 +13,16 @@ public interface ExchangeService {
             "SOCIAL_REWARD_UNAVAILABLE", "Social binding reward is unavailable", true
         ));
     }
+
+    default CompletionStage<ExchangeQuotaResetResult> resetWeeklyQuota(UUID playerUuid) {
+        return java.util.concurrent.CompletableFuture.failedFuture(new ExchangeException(
+            "EXCHANGE_QUOTA_RESET_UNAVAILABLE", "Exchange weekly quota reset is unavailable", true
+        ));
+    }
+
+    default CompletionStage<ExchangeQuotaResetResult> resetAllWeeklyQuotas() {
+        return java.util.concurrent.CompletableFuture.failedFuture(new ExchangeException(
+            "EXCHANGE_QUOTA_RESET_UNAVAILABLE", "Exchange weekly quota reset is unavailable", true
+        ));
+    }
 }

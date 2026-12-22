@@ -2,7 +2,6 @@ package cn.cctstudio.cctsystem.membership;
 
 import cn.cctstudio.cctsystem.contract.NodeRole;
 import cn.cctstudio.cctsystem.contract.PlatformType;
-import cn.cctstudio.cctsystem.core.config.MembershipTierConfig;
 import cn.cctstudio.cctsystem.core.module.CctModule;
 import cn.cctstudio.cctsystem.core.module.ModuleContext;
 import cn.cctstudio.cctsystem.core.module.ModuleDescriptor;
@@ -15,7 +14,6 @@ import cn.cctstudio.cctsystem.storage.mysql.DatabaseProvider;
 import java.time.Clock;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.stream.Collectors;
 
 public final class MembershipRuntimeModule implements CctModule {
     private static final ModuleDescriptor DESCRIPTOR = new ModuleDescriptor(
@@ -52,9 +50,7 @@ public final class MembershipRuntimeModule implements CctModule {
             database, context.executors(), context.config().nodeId()
         );
         Clock clock = Clock.systemUTC();
-        Set<String> managedGroups = context.config().membership().tiers().stream()
-            .map(MembershipTierConfig::luckPermsGroup)
-            .collect(Collectors.toUnmodifiableSet());
+        Set<String> managedGroups = context.config().membership().managedGroups();
         MembershipProjectionWorker worker = new MembershipProjectionWorker(
             store, permissions, managedGroups, context.executors(), context.logger(), clock
         );

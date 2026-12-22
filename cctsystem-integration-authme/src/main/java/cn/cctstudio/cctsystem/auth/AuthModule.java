@@ -4,6 +4,7 @@ import cn.cctstudio.cctsystem.bridge.BridgeProvider;
 import cn.cctstudio.cctsystem.bridge.BridgeRpcRouter;
 import cn.cctstudio.cctsystem.bridge.BridgeRpcClient;
 import cn.cctstudio.cctsystem.bridge.BridgeRpcClientProvider;
+import cn.cctstudio.cctsystem.bridge.LocalRpcClientProvider;
 import cn.cctstudio.cctsystem.bridge.RpcHandlingException;
 import cn.cctstudio.cctsystem.contract.Capability;
 import cn.cctstudio.cctsystem.contract.NodeRole;
@@ -46,7 +47,8 @@ public final class AuthModule implements CctModule {
             .orElseThrow(() -> new IllegalStateException("Identity provider is unavailable"));
         PasswordVerifier passwords = context.providers().find(AuthMeProvider.KEY)
             .orElseThrow(() -> new IllegalStateException("AuthMe provider is unavailable"));
-        BridgeRpcClient bridgeClient = context.providers().find(BridgeRpcClientProvider.KEY)
+        BridgeRpcClient bridgeClient = context.providers().find(LocalRpcClientProvider.KEY)
+            .or(() -> context.providers().find(BridgeRpcClientProvider.KEY))
             .orElseThrow(() -> new IllegalStateException("Bridge RPC client is unavailable"));
         router.register(
             Capability.AUTH_VERIFY.value(),

@@ -31,14 +31,36 @@ final class RankGate {
             case "vipp"->"&a[VIP&e+&a]";
             case "mvp"->"&b[MVP]";
             case "mvpp"->"&6[MVP&e+&6]";
-            case "helper"->"&9[Helper]";
-            case "mod"->"&2[Mod]";
-            case "admin"->"&c[Admin]";
-            case "owner"->"&c[Owner]";
+            case "helper"->"&2[志愿者]";
+            case "mod"->"&6[客服]";
+            case "admin"->"&c[管理员]";
+            case "owner"->"&4[服主]";
             case "default"->"&7";
             default->"&c暂不可用";
         };
     }
+    static String display(String rank) {
+        return switch (normalize(rank)) {
+            case "vip" -> "VIP";
+            case "vipp" -> "VIP+";
+            case "mvp" -> "MVP";
+            case "mvpp" -> "MVP+";
+            case "helper", "mod", "admin", "owner" -> normalize(rank).toUpperCase(Locale.ROOT);
+            default -> "普通玩家";
+        };
+    }
+
+    // Membership timestamps are stored as UTC. Staff permissions alone have no expiry.
+    static String membershipExpiry(Connection c, String uid) throws SQLException {
+        return Objects.requireNonNullElse(one(c, """
+            SELECT DATE_FORMAT(DATE_ADD(e.expires_at, INTERVAL 8 HOUR), '%Y-%m-%d %H:%i')
+            FROM cct_membership_entitlements e JOIN cct_membership_tiers t ON t.tier_key=e.tier_key
+            WHERE e.player_uuid=UUID_TO_BIN(?) AND e.state='ACTIVE'
+              AND e.starts_at<=UTC_TIMESTAMP(3) AND e.expires_at>UTC_TIMESTAMP(3)
+            ORDER BY t.priority DESC, e.expires_at DESC LIMIT 1
+            """, uid), "无");
+    }
+
     static String active(Connection c,UUID id)throws SQLException{
         String paid=normalize(one(c,"""
             SELECT e.tier_key FROM cct_membership_entitlements e

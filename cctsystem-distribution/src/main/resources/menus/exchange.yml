@@ -1,32 +1,48 @@
-rows: 3
-title-key: menus.exchange.title
-
-fill:
-  enabled: false
-  material: AIR
-  slots: []
-
+rows: 6
+title-key: menus.exchange.page-title
+# 2–6 为个人档案导航，9–17 为分隔栏。
 items:
+  rate:
+    slot: 20
+    material: GOLD_INGOT
+    action: RATE
   profile:
-    slot: 4
+    slot: 22
     material: PLAYER_HEAD
     action: PROFILE
+  weekly:
+    slot: 24
+    material: CLOCK
+    action: WEEKLY
   exchange_1:
-    slot: 11
-    material: LIME_DYE
+    slot: 28
+    material: EMERALD
     action: EXCHANGE
     value: 1
   exchange_10:
-    slot: 13
-    material: EMERALD
+    slot: 30
+    material: EMERALD_BLOCK
     action: EXCHANGE
     value: 10
   exchange_100:
-    slot: 15
-    material: EMERALD_BLOCK
+    slot: 32
+    material: DIAMOND_BLOCK
     action: EXCHANGE
     value: 100
+  exchange_max:
+    slot: 34
+    material: NETHER_STAR
+    action: EXCHANGE
+    value: max
+  back:
+    slot: 48
+    material: ARROW
+    action: BACK
   close:
-    slot: 22
+    slot: 49
     material: BARRIER
     action: CLOSE
+  store:
+    slot: 50
+    material: CHEST
+    action: STORE

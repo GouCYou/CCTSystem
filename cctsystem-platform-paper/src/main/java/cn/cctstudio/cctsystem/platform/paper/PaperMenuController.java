@@ -86,13 +86,7 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
             return titles.command(player, java.util.Arrays.copyOfRange(arguments, 1, arguments.length));
         }
         if (arguments[0].equalsIgnoreCase("exchange")) {
-            if (arguments.length == 1) {
-                exchange.open(player);
-            } else if (arguments.length == 2) {
-                exchange.executeCommand(player, arguments[1]);
-            } else {
-                player.sendMessage(messages.chat("menus.exchange.usage"));
-            }
+            exchange.handleSubcommand(player, java.util.Arrays.copyOfRange(arguments, 1, arguments.length));
             return true;
         }
         if (arguments[0].equalsIgnoreCase("redeem")) {
@@ -155,23 +149,31 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
         }
         String current = arguments[arguments.length - 1];
         if (arguments.length == 1) {
-            java.util.List<String> base = survivalShortcut == null
-                ? List.of("store","friends","guild","party","wallet","help", "me", "vip", "prefix", "exchange", "redeem", "shout", "mention")
-                : List.of("store","friends","guild","party","wallet","help", "me", "vip", "prefix", "exchange", "redeem", "shout", "mention", "shiftf");
+            boolean communityAdmin = sender.hasPermission("cctsystem.community.admin") || sender.hasPermission("cctsystem.admin");
+            var base = new java.util.ArrayList<>(List.of(
+                "profile", "store", "friends", "guild", "party", "wallet",
+                "help", "me", "vip", "prefix", "exchange", "redeem", "shout", "mention"
+            ));
+            if (communityAdmin) base.add("level");
+            if (survivalShortcut != null) base.add("shiftf");
             return filterPrefix(base, current);
         }
-        if (arguments.length == 2 && arguments[0].equalsIgnoreCase("mention")) {
+        String sub = arguments[0].toLowerCase(java.util.Locale.ROOT);
+        if (memberships.community != null && java.util.Set.of("profile", "friends", "guild", "party", "wallet", "level").contains(sub)) {
+            return memberships.community.tabComplete(sender, arguments);
+        }
+        if (arguments.length == 2 && sub.equals("mention")) {
             return chatMention == null ? List.of() : filterPrefix(chatMention.completions(), current);
         }
-        if (arguments.length == 2 && arguments[0].equalsIgnoreCase("prefix")) {
+        if (arguments.length == 2 && sub.equals("prefix")) {
             return sender instanceof Player player ? filterPrefix(titles.completions(player), current) : List.of();
         }
-        if (arguments.length == 3 && arguments[0].equalsIgnoreCase("prefix")) {
+        if (arguments.length == 3 && sub.equals("prefix")) {
             return sender instanceof Player player
                 ? filterPrefix(titles.completions(player, arguments[1]), current) : List.of();
         }
-        if (arguments.length == 2 && arguments[0].equalsIgnoreCase("exchange")) {
-            return filterPrefix(List.of("1", "10", "100", "max"), current);
+        if (arguments.length >= 2 && sub.equals("exchange")) {
+            return exchange.completeArgs(java.util.Arrays.copyOfRange(arguments, 1, arguments.length));
         }
         return List.of();
     }

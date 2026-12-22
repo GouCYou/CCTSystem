@@ -4,8 +4,13 @@ import cn.cctstudio.cctsystem.core.concurrent.PlatformTaskExecutor;
 import cn.cctstudio.cctsystem.core.config.CctConfig;
 import cn.cctstudio.cctsystem.core.logging.CctLogger;
 import cn.cctstudio.cctsystem.core.provider.ProviderRegistry;
+import cn.cctstudio.cctsystem.exchange.ExchangeQuotaResetResult;
+import cn.cctstudio.cctsystem.exchange.ExchangeService;
+import cn.cctstudio.cctsystem.exchange.ExchangeServiceProvider;
+import cn.cctstudio.cctsystem.exchange.ExchangeWeeklyQuotaReset;
 import cn.cctstudio.cctsystem.identity.IdentityProvider;
 import cn.cctstudio.cctsystem.identity.IdentityService;
+import cn.cctstudio.cctsystem.identity.PlayerIdentity;
 import cn.cctstudio.cctsystem.membership.AdminMembershipAction;
 import cn.cctstudio.cctsystem.membership.AdminMembershipRequest;
 import cn.cctstudio.cctsystem.membership.MembershipService;
@@ -19,6 +24,8 @@ import cn.cctstudio.cctsystem.redeem.GenerateRedeemCodesRequest;
 import cn.cctstudio.cctsystem.redeem.RedeemCodeService;
 import cn.cctstudio.cctsystem.redeem.RedeemCodeServiceProvider;
 import cn.cctstudio.cctsystem.redeem.RedeemReward;
+import cn.cctstudio.cctsystem.storage.mysql.DatabaseAccess;
+import cn.cctstudio.cctsystem.storage.mysql.DatabaseProvider;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
@@ -35,6 +42,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 import java.util.function.Supplier;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -48,9 +58,10 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
     private static final DateTimeFormatter TIME_ONLY = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter ISO_MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
 
+    CommunityMenus community;
     Runnable storeReload=()->{};
     private static final List<String> ROOT_SUBCOMMANDS = List.of(
-        "help", "reload", "member", "discount", "discountcode", "redeem", "mail", "prefix", "suffix"
+        "help", "reload", "member", "discount", "discountcode", "redeem", "mail", "prefix", "suffix", "wallet", "exchange", "progression"
     );
     private static final List<String> MEMBER_ACTIONS = List.of(
         "info", "grant", "extend", "reclaim", "remove", "pause", "resume", "expiry"
@@ -140,6 +151,14 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
             sender.sendMessage(messages.chat("commands.no-permission"));
             return true;
         }
+        if(args.length>0&&args[0].equalsIgnoreCase("wallet")){
+            TicketCommands.admin(community,sender,args);
+            return true;
+        }
+        if (args.length > 0 && args[0].equalsIgnoreCase("exchange")) {
+            exchangeAdmin(sender, args);
+            return true;
+        }
         if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
             usage(sender);
             return true;
@@ -164,6 +183,10 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         }
         if (args.length >= 1 && args[0].equalsIgnoreCase("mail")) {
             mailbox.admin(sender, args);
+            return true;
+        }
+        if (args.length >= 1 && args[0].equalsIgnoreCase("progression")) {
+            progressionAdmin(sender, args);
             return true;
         }
         if (args.length >= 1 && args[0].equalsIgnoreCase("discountcode")) {
@@ -204,6 +227,113 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
             usage(sender);
         }
         return true;
+    }
+
+    private void progressionAdmin(CommandSender sender, String[] args) {
+        if (community == null) {
+            sender.sendMessage("成长与公会系统尚未初始化.");
+            return;
+        }
+        if (args.length < 2 || args[1].equalsIgnoreCase("help")) {
+            sender.sendMessage("用法：/cctadmin progression status | import <快照JSON路径> | rollback <批次ID> | freeze-slot <公会名> <1|2> <true|false> | switch-slot <公会名> <1|2> <项目代号> | grant-activity <玩家> <数量> <天数>");
+            return;
+        }
+        String sub = args[1].toLowerCase(Locale.ROOT);
+        switch (sub) {
+            case "status" -> {
+                var p = community.progression;
+                sender.sendMessage("规则版本=" + p.ruleVersion + " 影子模式=" + p.shadowMode
+                    + " 个人=" + p.personalEnabled + " 公会=" + p.guildEnabled
+                    + " 活动点券=" + p.activityPointsEnabled + " 哈希=" + p.configHash.substring(0, 12));
+            }
+            case "import" -> {
+                if (args.length < 3) {
+                    sender.sendMessage("用法：/cctadmin progression import <快照JSON路径>");
+                    return;
+                }
+                java.nio.file.Path path = java.nio.file.Path.of(args[2]);
+                if (!java.nio.file.Files.isRegularFile(path)) {
+                    sender.sendMessage("找不到快照文件：" + path);
+                    return;
+                }
+                community.db.tx(c -> {
+                    try {
+                        String raw = java.nio.file.Files.readString(path);
+                        var node = ProgressionEngine.JSON.readTree(raw);
+                        String batchId = node.path("batchId").asText("legacy-" + java.time.LocalDate.now());
+                        var entries = HistoryMigrationService.parseSnapshot(raw);
+                        return HistoryMigrationService.applyBatch(c, community.progression, batchId, entries);
+                    } catch (Exception ex) {
+                        throw new CommunityDb.Refused("导入失败：" + ex.getMessage());
+                    }
+                }).whenComplete((res, err) -> main(() -> {
+                    if (err != null) sender.sendMessage("历史导入失败：" + (err.getCause() == null ? err.getMessage() : err.getCause().getMessage()));
+                    else sender.sendMessage("历史迁移完成：总计 " + res.total() + "，生效 " + res.applied()
+                        + "，跳过 " + res.skipped() + "，零差额 " + res.zeroDelta() + "，总补发经验 " + res.totalXpGranted());
+                }));
+            }
+            case "rollback" -> {
+                if (args.length < 3) {
+                    sender.sendMessage("用法：/cctadmin progression rollback <批次ID>");
+                    return;
+                }
+                String batchId = args[2];
+                community.db.tx(c -> HistoryMigrationService.rollbackBatch(c, community.progression, batchId))
+                    .whenComplete((res, err) -> main(() -> {
+                        if (err != null) sender.sendMessage("回滚失败：" + (err.getCause() == null ? err.getMessage() : err.getCause().getMessage()));
+                        else sender.sendMessage("历史迁移回滚完成：回滚 " + res.rolledBack() + " 人，跳过 " + res.skipped()
+                            + "，扣回经验 " + res.totalXpReverted());
+                    }));
+            }
+            case "freeze-slot" -> {
+                if (args.length != 5 || !args[3].matches("[12]")) {
+                    sender.sendMessage("用法：/cctadmin progression freeze-slot <公会名> <1|2> <true|false>");
+                    return;
+                }
+                int slot = Integer.parseInt(args[3]);
+                boolean freeze = Boolean.parseBoolean(args[4]);
+                community.db.tx(c -> {
+                    String gid = CommunityDb.one(c, "SELECT id FROM cct_groups WHERE kind='guild' AND name=? AND mode<>'pending' FOR UPDATE", args[2]);
+                    CommunityDb.check(gid != null, "未找到公会");
+                    java.time.LocalDate week = ProgressionFormula.beijingWeekStart(Instant.now());
+                    GuildProgressionService.ensureDailyAndWeeklySlots(c, community.progression, gid, ProgressionFormula.beijingDay(Instant.now()), week);
+                    CommunityDb.update(c, "UPDATE cct_guild_period SET frozen=? WHERE gid=? AND period_start=? AND period_type='WEEK' AND slot=?",
+                        freeze, gid, java.sql.Date.valueOf(week), slot);
+                    return "已" + (freeze ? "冻结" : "解冻") + "公会 " + args[2] + " 的周项目槽位 " + slot + ".";
+                }).whenComplete((msg, err) -> main(() -> sender.sendMessage(err == null ? msg : "操作失败：" + err.getMessage())));
+            }
+            case "switch-slot" -> {
+                if (args.length != 5 || !args[3].matches("[12]")) {
+                    sender.sendMessage("用法：/cctadmin progression switch-slot <公会名> <1|2> <项目代号>");
+                    return;
+                }
+                int slot = Integer.parseInt(args[3]);
+                String template = args[4];
+                community.db.tx(c -> {
+                    String gid = CommunityDb.one(c, "SELECT id FROM cct_groups WHERE kind='guild' AND name=? AND mode<>'pending' FOR UPDATE", args[2]);
+                    CommunityDb.check(gid != null, "未找到公会");
+                    return GuildProgressionService.switchWeeklyProject(c, community.progression, gid, sender.getName(), slot, template, Instant.now(), true);
+                }).whenComplete((msg, err) -> main(() -> sender.sendMessage(err == null ? msg : "操作失败：" + (err.getCause() == null ? err.getMessage() : err.getCause().getMessage()))));
+            }
+            case "grant-activity" -> {
+                if (args.length != 5 || !args[3].matches("[1-9][0-9]{0,6}") || !args[4].matches("[1-9][0-9]{0,3}")) {
+                    sender.sendMessage("用法：/cctadmin progression grant-activity <玩家> <数量> <有效天数>");
+                    return;
+                }
+                int amount = Integer.parseInt(args[3]);
+                int days = Integer.parseInt(args[4]);
+                community.db.tx(c -> {
+                    String uid = CommunityDb.lookup(c, args[2]);
+                    cn.cctstudio.cctsystem.storage.mysql.ActivityPoints.grant(
+                        c, UUID.randomUUID(), UUID.fromString(uid),
+                        cn.cctstudio.cctsystem.storage.mysql.ActivityPoints.PURPOSE_COSMETIC_BOX,
+                        "admin:" + sender.getName(), amount, Instant.now().plusSeconds(days * 86400L)
+                    );
+                    return "已向 " + args[2] + " 发放 " + amount + " 活动点券（" + days + " 天有效）.";
+                }).whenComplete((msg, err) -> main(() -> sender.sendMessage(err == null ? msg : "操作失败：" + (err.getCause() == null ? err.getMessage() : err.getCause().getMessage()))));
+            }
+            default -> sender.sendMessage("未知子命令，输入 /cctadmin progression help 查看用法.");
+        }
     }
 
     private void discountCode(CommandSender sender, String[] args) {
@@ -569,6 +699,9 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         }
         String root = args[0].toLowerCase(Locale.ROOT);
         return switch (root) {
+            case "wallet" -> completeWallet(args, current);
+            case "exchange" -> completeExchange(args, current);
+            case "progression" -> completeProgression(args, current);
             case "reload" -> args.length==2 ? filterPrefix(List.of("store"),current) : List.of();
             case "member" -> completeMember(args, current);
             case "prefix", "suffix" -> completeAffix(args, current);
@@ -578,6 +711,188 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
             case "discountcode" -> completeDiscountCode(args, current);
             default -> List.of();
         };
+    }
+
+    private List<String> completeWallet(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(List.of("check", "give", "help"), current);
+        }
+        String action = args[1].toLowerCase(Locale.ROOT);
+        if (args.length == 3) {
+            if (action.equals("check")) {
+                return completePlayerNames(current);
+            }
+            if (action.equals("give")) {
+                List<String> targets = new ArrayList<>(List.of("@online", "@all"));
+                targets.addAll(completePlayerNames(""));
+                return filterPrefix(targets, current);
+            }
+        }
+        if (action.equals("give")) {
+            if (args.length == 4) return filterPrefix(List.of("10", "50", "100", "200", "500"), current);
+            if (args.length == 5) return filterPrefix(List.of("7d", "14d", "30d", "12h", "30m"), current);
+            if (args.length == 6) return filterPrefix(List.of("确认"), current);
+        }
+        return List.of();
+    }
+
+    private List<String> completeExchange(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(List.of("reset", "help"), current);
+        }
+        if (args.length == 3 && args[1].equalsIgnoreCase("reset")) {
+            List<String> candidates = new ArrayList<>(filterPrefix(List.of("@all", "all"), current));
+            for (String player : completePlayerNames(current)) {
+                if (!candidates.contains(player)) {
+                    candidates.add(player);
+                }
+            }
+            return candidates;
+        }
+        return List.of();
+    }
+
+    private void exchangeAdmin(CommandSender sender, String[] args) {
+        if (args.length != 3 || !args[1].equalsIgnoreCase("reset")) {
+            sender.sendMessage("用法：/cctadmin exchange reset <玩家|all|@all>");
+            return;
+        }
+        ZoneId exchangeZone = ZoneId.of(config.exchange().timezone());
+        String target = args[2];
+        if (target.equalsIgnoreCase("all") || target.equalsIgnoreCase("@all")) {
+            CompletionStage<ExchangeQuotaResetResult> operation = resetAllExchangeQuotas(exchangeZone);
+            if (operation == null) {
+                sender.sendMessage("点券兑换服务暂不可用.");
+                return;
+            }
+            operation.whenComplete((result, failure) -> main(() -> {
+                if (failure != null) {
+                    if (logger != null) {
+                        logger.warn("Unable to reset weekly exchange quotas for all players", failure);
+                    }
+                    sender.sendMessage("重置本周点券兑换额度失败，请检查控制台日志.");
+                    return;
+                }
+                String nextReset = OUTPUT.format(result.nextResetAt().atZone(exchangeZone));
+                if (logger != null) {
+                    logger.info("Admin " + sender.getName()
+                        + " reset weekly exchange quota for ALL players (affectedPlayers="
+                        + result.affectedPlayers() + ", clearedPoints=" + result.clearedPoints()
+                        + ", weekStart=" + result.weekStart() + ")");
+                }
+                if (result.affectedPlayers() > 0) {
+                    sender.sendMessage("已重置全部玩家的本周点券兑换额度（共清零 "
+                        + result.affectedPlayers() + " 位玩家，释放 " + result.clearedPoints()
+                        + " 点券已用额度），下次自动重置时间仍为 " + nextReset + "（周一）.");
+                } else {
+                    sender.sendMessage("全部玩家本周点券兑换已用额度已为 0（无需清零），下次自动重置时间仍为 "
+                        + nextReset + "（周一）.");
+                }
+            }));
+            return;
+        }
+
+        IdentityService identities = providers.find(IdentityProvider.KEY).orElse(null);
+        if (identities == null) {
+            if (messages != null) {
+                sender.sendMessage(messages.chat("admin.player-not-found"));
+            } else {
+                sender.sendMessage("未找到玩家：" + target);
+            }
+            return;
+        }
+        identities.findByName(target).whenComplete((identity, lookupFailure) -> {
+            if (lookupFailure != null || identity.isEmpty()) {
+                main(() -> {
+                    if (messages != null) {
+                        sender.sendMessage(messages.chat("admin.player-not-found"));
+                    } else {
+                        sender.sendMessage("未找到玩家：" + target);
+                    }
+                });
+                return;
+            }
+            PlayerIdentity player = identity.orElseThrow();
+            CompletionStage<ExchangeQuotaResetResult> operation = resetPlayerExchangeQuota(player.playerUuid(), exchangeZone);
+            if (operation == null) {
+                main(() -> sender.sendMessage("点券兑换服务暂不可用."));
+                return;
+            }
+            operation.whenComplete((result, failure) -> main(() -> {
+                if (failure != null) {
+                    if (logger != null) {
+                        logger.warn("Unable to reset weekly exchange quota for " + player.displayName(), failure);
+                    }
+                    sender.sendMessage("重置本周点券兑换额度失败，请检查控制台日志.");
+                    return;
+                }
+                String nextReset = OUTPUT.format(result.nextResetAt().atZone(exchangeZone));
+                if (logger != null) {
+                    logger.info("Admin " + sender.getName()
+                        + " reset weekly exchange quota for " + player.displayName()
+                        + " (clearedPoints=" + result.clearedPoints()
+                        + ", weekStart=" + result.weekStart() + ")");
+                }
+                if (result.clearedPoints() > 0) {
+                    sender.sendMessage("已重置玩家 " + player.displayName()
+                        + " 的本周点券兑换额度（原已用 " + result.clearedPoints()
+                        + " 点券已清零），下次自动重置时间仍为 " + nextReset + "（周一）.");
+                } else {
+                    sender.sendMessage("玩家 " + player.displayName()
+                        + " 本周点券兑换已用额度已为 0，下次自动重置时间仍为 " + nextReset + "（周一）.");
+                }
+            }));
+        });
+    }
+
+    private CompletionStage<ExchangeQuotaResetResult> resetPlayerExchangeQuota(UUID playerUuid, ZoneId exchangeZone) {
+        ExchangeService service = providers.find(ExchangeServiceProvider.KEY).orElse(null);
+        if (service != null) {
+            return service.resetWeeklyQuota(playerUuid);
+        }
+        DatabaseAccess database = providers.find(DatabaseProvider.KEY).orElse(null);
+        if (database == null) {
+            return null;
+        }
+        return ExchangeWeeklyQuotaReset.resetPlayer(
+            database, blockingExecutor(), playerUuid, clock.instant(), exchangeZone
+        );
+    }
+
+    private CompletionStage<ExchangeQuotaResetResult> resetAllExchangeQuotas(ZoneId exchangeZone) {
+        ExchangeService service = providers.find(ExchangeServiceProvider.KEY).orElse(null);
+        if (service != null) {
+            return service.resetAllWeeklyQuotas();
+        }
+        DatabaseAccess database = providers.find(DatabaseProvider.KEY).orElse(null);
+        if (database == null) {
+            return null;
+        }
+        return ExchangeWeeklyQuotaReset.resetAll(
+            database, blockingExecutor(), clock.instant(), exchangeZone
+        );
+    }
+
+    private Executor blockingExecutor() {
+        return community != null ? community.db.runtime.executors().blocking() : ForkJoinPool.commonPool();
+    }
+
+    private List<String> completeProgression(String[] args, String current) {
+        if (args.length == 2) {
+            return filterPrefix(List.of("status", "import", "rollback", "freeze-slot", "switch-slot", "grant-activity", "help"), current);
+        }
+        String action = args[1].toLowerCase(Locale.ROOT);
+        if (action.equals("freeze-slot")) {
+            if (args.length == 4) return filterPrefix(List.of("1", "2"), current);
+            if (args.length == 5) return filterPrefix(List.of("true", "false"), current);
+        } else if (action.equals("switch-slot")) {
+            if (args.length == 4) return filterPrefix(List.of("1", "2"), current);
+        } else if (action.equals("grant-activity")) {
+            if (args.length == 3) return completePlayerNames(current);
+            if (args.length == 4) return filterPrefix(List.of("10", "50", "100", "200", "500"), current);
+            if (args.length == 5) return filterPrefix(DAY_PRESETS, current);
+        }
+        return List.of();
     }
 
     private List<String> completeMember(String[] args, String current) {

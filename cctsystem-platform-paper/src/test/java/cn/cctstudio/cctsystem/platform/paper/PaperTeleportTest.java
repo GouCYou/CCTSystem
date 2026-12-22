@@ -2,8 +2,10 @@ package cn.cctstudio.cctsystem.platform.paper;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.Test;
@@ -11,12 +13,69 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PaperTeleportTest {
+    @Test void explicitCmiCommandsDoNotTakeOverPlainTp() {
+        for (String label : new String[]{"cmi", "cmi:cmi"})
+            assertTrue(PaperTeleportCommands.explicitCmiTp(label, new String[]{label, "TP", "Alex"}));
+        assertTrue(PaperTeleportCommands.explicitCmiTp("cmi:tp", new String[]{"cmi:tp"}));
+        assertFalse(PaperTeleportCommands.explicitCmiTp("tp", new String[]{"tp", "Alex"}));
+        assertFalse(PaperTeleportCommands.explicitCmiTp("cmi", new String[]{"cmi", "tpa"}));
+    }
+
+    @Test void cmiLogoutCoordinatesPreserveOrientation() {
+        String id = UUID.randomUUID().toString();
+        var location = PaperOfflineLocations.parseCmi(id, "Alex", "world:-10.25:64:98:110:-30");
+        assertEquals(-10.25, location.x());
+        assertEquals(110, location.yaw());
+        assertEquals(-30, location.pitch());
+        assertNull(PaperOfflineLocations.parseCmi(id, "Alex", "world:NaN:64:98:0:0"));
+        assertNull(PaperOfflineLocations.parseCmi(id, "Alex", "world:1:2"));
+    }
+
+    @Test void visibleChatStyleRespectsHiddenTitles() {
+        assertEquals("&7", SurvivalChatStyle.chatColor("default", "&a活动称号"));
+        assertEquals("&7", SurvivalChatStyle.chatColor("admin", "&7"));
+        assertEquals("&7", SurvivalChatStyle.chatColor("default", ""));
+        assertEquals("&f", SurvivalChatStyle.chatColor("vip", "&a[VIP]"));
+        assertTrue(SurvivalChatStyle.chatProfile("Alex", "普通玩家", null).contains("点击 @"));
+        var summary = new CommunityMenus.Summary("25", "0", "测试", "3", "在线", "4", "2027-01-02 12:34");
+        String card = SurvivalChatStyle.chatProfile("Alex", "&a[VIP&e+&a]", summary);
+        assertTrue(card.contains("Rank &a[VIP&e+&a]") && card.contains("CCTStudio 等级"));
+        assertFalse(card.contains("玩家资料"));
+        assertFalse(card.contains("到期") || card.contains("2027"));
+        assertEquals("VIP+", RankGate.display("vip_plus"));
+        assertEquals("普通玩家", RankGate.display("default"));
+        assertFalse(card.contains("派对"));
+        assertTrue(card.contains("测试"));
+    }
+
+    @Test void gameplayServersSupportRequests(){
+        for(String id:java.util.List.of("lobby","survival","creative","duel","duels","parkour"))assertTrue(PaperTeleport.supports(id));
+        assertFalse(PaperTeleport.supports("login"));
+    }
     @Test void directPullRequiresBothPermissionAndTphere() {
         for (boolean admin : new boolean[]{false, true}) {
             assertEquals(admin, PaperTeleport.directHere("tphere", admin));
             assertFalse(PaperTeleport.directHere("tpahere", admin));
             assertFalse(PaperTeleport.directHere("tpa", admin));
         }
+    }
+
+    @Test void twoPlayerRequestSupportsSelfToTargetAndPullingTargetToSelf() {
+        var go = PaperTeleport.resolveRequestPair("Alice", "Bob", true, false);
+        assertNull(go.errorKey());
+        assertEquals("Bob", go.targetName());
+        assertFalse(go.here());
+
+        var pull = PaperTeleport.resolveRequestPair("Bob", "Alice", false, true);
+        assertNull(pull.errorKey());
+        assertEquals("Bob", pull.targetName());
+        assertTrue(pull.here());
+
+        var self = PaperTeleport.resolveRequestPair("Alice", "Alice", true, true);
+        assertEquals("self", self.errorKey());
+
+        var thirdParty = PaperTeleport.resolveRequestPair("Bob", "Charlie", false, false);
+        assertEquals("pair-requires-self", thirdParty.errorKey());
     }
 
     @Test void hereReversesTravelButKeepsTheInvitationOwner() {
@@ -129,5 +188,40 @@ class PaperTeleportTest {
         assertEquals("30 分钟", PaperTeleport.formatMinutes(30));
         assertEquals("24 小时", PaperTeleport.formatMinutes(1440));
         assertEquals("1 小时 30 分钟", PaperTeleport.formatMinutes(90));
+    }
+
+    @Test void messagesAndButtonsAreAlwaysBold() throws Exception {
+        Path bundled = Path.of("../cctsystem-distribution/src/main/resources/teleport.yml");
+        YamlConfiguration defaults = new YamlConfiguration();
+        defaults.load(bundled.toFile());
+        PaperTeleportSettings settings = PaperTeleportSettings.fromYaml(defaults, null, icon -> icon != Material.AIR);
+
+        assertEquals(TextDecoration.State.TRUE, settings.text("buttons.accept.text").decoration(TextDecoration.BOLD));
+        assertEquals(TextDecoration.State.TRUE, settings.text("buttons.deny.text").decoration(TextDecoration.BOLD));
+        assertEquals(TextDecoration.State.TRUE, settings.text("buttons.block.text").decoration(TextDecoration.BOLD));
+        assertEquals(TextDecoration.State.TRUE, settings.text("buttons.accept.hover").decoration(TextDecoration.BOLD));
+
+        Component coloredPlayer = PaperTeleportSettings.unbold(CommunityMenus.text(SocialChat.coloredId("Alex", "&b[MVP]")));
+        Component msg = settings.message("received", Map.of("player", coloredPlayer));
+        assertEquals(TextDecoration.State.TRUE, msg.decoration(TextDecoration.BOLD));
+        boolean foundUnboldId = containsTextWithBold(msg, "Alex", TextDecoration.State.FALSE);
+        assertTrue(foundUnboldId, "Player ID inside bold TP message must remain unbolded");
+
+        Component plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(msg) == null
+            ? Component.empty() : msg;
+        String plainText = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(plain);
+        assertFalse(plainText.contains("[MVP]"), "Title prefix must not appear in TP message");
+    }
+
+    private static boolean containsTextWithBold(Component component, String needle, TextDecoration.State expected) {
+        if (component instanceof net.kyori.adventure.text.TextComponent text
+            && text.content().equals(needle)
+            && text.decoration(TextDecoration.BOLD) == expected) {
+            return true;
+        }
+        for (Component child : component.children()) {
+            if (containsTextWithBold(child, needle, expected)) return true;
+        }
+        return false;
     }
 }

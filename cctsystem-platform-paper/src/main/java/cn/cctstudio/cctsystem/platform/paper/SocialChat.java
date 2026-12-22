@@ -28,6 +28,9 @@ final class SocialChat {
             nickname <玩家> [备注]|设置或清除备注
             notifications|切换好友上下线提醒
             remove <玩家>|删除好友
+            block <玩家>|屏蔽玩家
+            unblock <玩家>|解除屏蔽
+            blocked|查看屏蔽列表
             jump <玩家>|前往好友所在服务器
             privacy|设置状态与隐私
             setting 5|切换在线与忙碌
@@ -41,24 +44,29 @@ final class SocialChat {
             browse|浏览公开公会
             join <公会>|申请加入公会
             invite <玩家>|邀请玩家
+            invites|查看收到的公会邀请
             accept <公会>|接受公会邀请
             deny <公会>|拒绝公会邀请
             requests|审核入会申请
+            approve <玩家>|同意入会申请
+            reject <玩家>|拒绝入会申请
             motd [行号] [内容]|查看或编辑进服公告
             promote <玩家>|提升职位
             demote <玩家>|降低职位
             kick <玩家>|移除成员
             transfer <玩家>|转让会长
-            tag <简称>|设置公会简称
+            rename <新名称>|修改公会名称（30 天冷却，禁止符号）
+            tag <简称>|设置公会简称（纯英文转大写，7 天冷却）
             wear|佩戴或取下简称
             settings|管理公会设置
             log|查看公会记录
             leave|退出公会
             disband|确认解散公会
+            cancel|取消解散公会
             """:"""
+            create|创建派对
             invite <玩家>|邀请玩家，也可用 /p 玩家名
-            fight|在决斗服打开队伍对战
-            match <队长>|在决斗服挑战其他队伍
+            invites|查看收到的派对邀请
             jump <队员>|前往队员所在子服
             summon <队员>|邀请队员来此子服
             accept <玩家>|接受派对邀请
@@ -69,6 +77,7 @@ final class SocialChat {
             demote <玩家>|降低职位
             transfer <玩家>|转让队长
             kick <玩家>|移除队员
+            settings|管理派对设置
             leave|退出派对
             disband|确认解散派对
             menu|打开派对菜单
@@ -85,6 +94,22 @@ final class SocialChat {
         var edge=guild?BORDER.color(AQUA):BORDER;
         return Component.empty().append(edge).appendNewline().append(body.build()).appendNewline().append(edge);
     }
+    private static final java.util.regex.Pattern COLOR_CODE =
+        java.util.regex.Pattern.compile("(?i)&x(&[0-9a-f]){6}|&#[0-9a-f]{6}|&[0-9a-fr]");
+    static String extractColor(String prefixLegacy){
+        if(prefixLegacy==null||prefixLegacy.isBlank())return "&7";
+        String normalized=prefixLegacy.replace('§','&');
+        String last="&7";
+        var matcher=COLOR_CODE.matcher(normalized);
+        while(matcher.find()){
+            String token=matcher.group();
+            last=token.equalsIgnoreCase("&r")?"&7":token;
+        }
+        return last;
+    }
+    static String coloredId(String name,String prefixLegacy){
+        return extractColor(prefixLegacy)+name;
+    }
     static Component message(String raw){return message(raw,null);}
     static String actor(String raw){
         if(!raw.startsWith("@")||raw.indexOf('|')<0)return "";
@@ -94,13 +119,24 @@ final class SocialChat {
         }
         return raw.substring(raw.indexOf('|')+1);
     }
+    static Component channel(String raw, PaperNetworkMentions.Directory directory) {
+        String[] fields = raw.split("[|]", 3);
+        if (fields.length != 3) return Component.empty();
+        String[] header = fields[0].split("[+]", 2);
+        boolean guild = header[0].equals("!guild");
+        if (!guild && !header[0].equals("!party")) return Component.empty();
+        var all = header.length == 2 ? MentionColorPreset.fromKey(header[1]) : Optional.<MentionColorPreset>empty();
+        Component body = cn.cctstudio.cctsystem.bridge.NetworkMention.coloredBody(fields[2], part -> part.contains("@")
+            ? PaperChatMention.formatMentions(part, directory.names(), directory.colors(),
+                all.isPresent(), all.orElse(MentionColorPreset.defaultPreset())).component()
+            : text(part));
+        return text(guild ? "公会 > " : "派对 > ", guild ? DARK_GREEN : BLUE)
+            .append(CommunityMenus.text(fields[1])).append(text("：", GRAY)).append(body.color(WHITE));
+    }
+
     static Component message(String raw,Component ranked){
         if(raw.startsWith("!guild|")||raw.startsWith("!party|")){
-            String[] fields=raw.split("\\|",3);
-            if(fields.length!=3)return text("");
-            boolean guild=fields[0].equals("!guild");
-            return text(guild?"公会 > ":"派对 > ",guild?DARK_GREEN:BLUE)
-                .append(CommunityMenus.text(fields[1])).append(text("：",GRAY)).append(text(fields[2],WHITE));
+            return channel(raw, PaperNetworkMentions.Directory.EMPTY);
         }
         if(raw.startsWith("["))return text(raw);
         String[] parts=raw.split("\\|",-1);
@@ -114,7 +150,7 @@ final class SocialChat {
             }else{
                 header=text("公会 ",YELLOW).append(guildTitle).append(text(" 邀请你加入！",YELLOW));
             }
-            header=header.append(text(" 邀请有效期为 24 小时。",GRAY));
+            header=header.append(text(" 邀请有效期为 24 小时.",GRAY));
             Component buttons=button("[接受]",GREEN,"guild accept "+guildName,"点击接受")
                 .append(text("  ")).append(button("[拒绝]",RED,"guild deny "+guildName,"点击拒绝"));
             return frame(header.appendNewline().append(buttons));
@@ -124,11 +160,15 @@ final class SocialChat {
         Component player=ranked==null?text(name,GRAY):ranked;
         if(parts[0].equals("@partyOn")||parts[0].equals("@partyOff")){
             boolean online=parts[0].equals("@partyOn");
-            return text("派对 > ",BLUE).append(player).append(text(online?" 上线了。":" 下线了。",online?YELLOW:GRAY));
+            return text("派对 > ",BLUE).append(player).append(text(online?" 上线了.":" 下线了.",online?YELLOW:GRAY));
+        }
+        if(parts[0].equals("@guildOn")||parts[0].equals("@guildOff")){
+            boolean online=parts[0].equals("@guildOn");
+            return text("公会 > ",DARK_GREEN).append(player).append(text(online?" 上线了.":" 下线了.",online?YELLOW:GRAY));
         }
         if(parts[0].equals("@online")||parts[0].equals("@offline")){
             boolean online=parts[0].equals("@online");
-            return text("好友 > ",DARK_GREEN).append(player).append(text(online?" 上线了。":" 下线了。",online?YELLOW:GRAY));
+            return text("好友 > ",DARK_GREEN).append(player).append(text(online?" 上线了.":" 下线了.",online?YELLOW:GRAY));
         }
         return frame(switch(parts[0]){
             case "@friend","@party","@guild"->{
@@ -136,7 +176,7 @@ final class SocialChat {
                 String route=friend?"friends":guild?"guild":"party";
                 Component header=friend?text("好友申请来自 ",YELLOW).append(player):
                     player.append(text(guild?" 邀请你加入公会！":" 邀请你加入派对！",YELLOW));
-                header=header.append(text(friend||guild?" 邀请有效期为 24 小时。":" 邀请有效期为 60 秒。",GRAY));
+                header=header.append(text(friend||guild?" 邀请有效期为 24 小时.":" 邀请有效期为 60 秒.",GRAY));
                 Component buttons=button("[接受]",GREEN,route+" accept "+name,"点击接受")
                     .append(text("  ")).append(button("[拒绝]",RED,route+" deny "+name,"点击拒绝"));
                 if(friend)buttons=buttons.append(text("  ")).append(button("[屏蔽]",DARK_RED,"friends block "+name,"屏蔽该玩家"));
@@ -144,14 +184,15 @@ final class SocialChat {
             }
             case "@added"->text("你和 ",YELLOW).append(player).append(text(" 成为了好友！",GREEN));
             case "@sent"->text("已向 ",YELLOW).append(player).append(text(" 发送好友申请！",YELLOW));
-            case "@removed"->player.append(text(" 已从好友列表中移除。",YELLOW));
-            case "@invited"->text("你邀请了 ",YELLOW).append(player).append(text(" 加入派对！邀请有效期为 60 秒。",YELLOW));
+            case "@removed"->player.append(text(" 已从好友列表中移除.",YELLOW));
+            case "@invited"->text("你邀请了 ",YELLOW).append(player).append(text(" 加入派对！邀请有效期为 60 秒.",YELLOW));
             case "@joined"->player.append(text(" 加入了派对！",YELLOW));
+            case "@guildJoined"->player.append(text(" 加入了公会！",YELLOW));
             case "@accepted"->text("你加入了 ",YELLOW).append(player).append(text(" 的派对！",YELLOW));
-            case "@summon"->player.append(text(" 邀请你前往所在子服。 ",YELLOW))
+            case "@summon"->player.append(text(" 邀请你前往所在子服. ",YELLOW))
                 .append(button("[前往]",GREEN,"party jump "+name,"前往队员所在子服"));
-            case "@kicked"->player.append(text(" 被移出了派对。",YELLOW));
-            case "@left"->player.append(text(" 离开了派对。",YELLOW));
+            case "@kicked"->player.append(text(" 被移出了派对.",YELLOW));
+            case "@left"->player.append(text(" 离开了派对.",YELLOW));
             default->text(raw,YELLOW);
         });
     }
@@ -175,7 +216,7 @@ final class SocialChat {
             body.appendNewline().append(title.clickEvent(ClickEvent.runCommand("/cct "+r[2])).hoverEvent(text("点击查看玩家资料",YELLOW)))
                 .append(text("  "+state,state.equals("离线")?GRAY:GREEN));
         }
-        if(data.isEmpty())body.appendNewline().append(text(friends?"使用 /f add 玩家名 添加好友。":guild?"你还没有加入公会。":"你还没有加入派对。",GRAY));
+        if(data.isEmpty())body.appendNewline().append(text(friends?"使用 /f add 玩家名 添加好友.":guild?"你还没有加入公会.":"你还没有加入派对.",GRAY));
         if(friends&&rows.size()>data.size())body.appendNewline().append(button("[查看好友申请]",YELLOW,"friends requests","打开好友列表"));
         return frame(body.build());
     }

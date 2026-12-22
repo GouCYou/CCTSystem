@@ -83,7 +83,7 @@ final class PaperSurvivalHud implements Listener, AutoCloseable {
         refreshTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::refreshAll, interval, interval);
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.LOWEST)
     public void onJoin(PlayerJoinEvent event) {
         // Paper records the server pack result during login, before play-phase pack events.
         if (event.getPlayer().hasResourcePack()) show(event.getPlayer());
@@ -129,7 +129,20 @@ final class PaperSurvivalHud implements Listener, AutoCloseable {
         // This color already used transparent sprites in the Survival resource pack.
         BossBar bossBar = BossBar.bossBar(title(status), 0.0f, BossBar.Color.YELLOW, BossBar.Overlay.PROGRESS);
         bars.put(player.getUniqueId(), new PlayerBar(player, bossBar, status));
-        player.showBossBar(bossBar);
+        showFirst(player, player.activeBossBars(), bossBar);
+    }
+
+    static void showFirst(net.kyori.adventure.audience.Audience player, Iterable<? extends BossBar> active, BossBar hud) {
+        // A resource pack may finish after the competition plugin has already shown its bar.
+        // Snapshot the live view once. Name changes and subsequent refreshes keep the same HUD.
+        var previous = new java.util.ArrayList<BossBar>();
+        active.forEach(previous::add);
+        player.showBossBar(hud);
+        for (BossBar bar : previous) {
+            if (bar == hud) continue;
+            player.hideBossBar(bar);
+            player.showBossBar(bar);
+        }
     }
 
     private void hide(Player player) {

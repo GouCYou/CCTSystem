@@ -3,6 +3,8 @@ package cn.cctstudio.cctsystem.platform.paper;
 import cn.cctstudio.cctsystem.bridge.BridgeClient;
 import cn.cctstudio.cctsystem.bridge.BridgeProvider;
 import cn.cctstudio.cctsystem.bridge.BridgeRpcClientProvider;
+import cn.cctstudio.cctsystem.bridge.LocalRpcClientProvider;
+import cn.cctstudio.cctsystem.bridge.LoopbackPeerRpc;
 import cn.cctstudio.cctsystem.bridge.BridgeRpcRouter;
 import cn.cctstudio.cctsystem.contract.NodeRole;
 import cn.cctstudio.cctsystem.contract.PlatformType;
@@ -13,6 +15,7 @@ import cn.cctstudio.cctsystem.core.config.ConfigLoader;
 import cn.cctstudio.cctsystem.core.config.PremiumLoginConfig;
 import cn.cctstudio.cctsystem.exchange.ExchangeRpcModule;
 import cn.cctstudio.cctsystem.exchange.ExchangeRuntimeModule;
+import cn.cctstudio.cctsystem.exchange.RemoteExchangeModule;
 import cn.cctstudio.cctsystem.auth.AuthModule;
 import cn.cctstudio.cctsystem.auth.SocialBindingRewards;
 import cn.cctstudio.cctsystem.bridge.BridgeRpcClient;
@@ -54,7 +57,8 @@ public final class PaperBootstrap extends JavaPlugin {
         if (current == null) {
             return CompletableFuture.failedFuture(new IllegalStateException("CCTSystem is not ready"));
         }
-        BridgeRpcClient bridge = current.providers().find(BridgeRpcClientProvider.KEY)
+        BridgeRpcClient bridge = current.providers().find(LocalRpcClientProvider.KEY)
+            .or(() -> current.providers().find(BridgeRpcClientProvider.KEY))
             .orElse(null);
         if (bridge == null) {
             return CompletableFuture.failedFuture(new IllegalStateException("CCT bridge is unavailable"));
@@ -94,6 +98,39 @@ public final class PaperBootstrap extends JavaPlugin {
     private volatile CommunityNetwork community;
     public java.util.concurrent.CompletionStage<String> queryQq(java.util.UUID id,String command,String arg){
         return community.query(id,command,arg);
+    }
+
+    /** 供 CCTParkour 在 Store 保存分段成功后反射调用。 */
+    public void recordParkourSegment(UUID playerUuid, String mapId, int checkpoint, boolean ranked, boolean practiced, boolean adminTeleported) {
+        if (community == null || community.menus.spool == null || !ranked || practiced || adminTeleported) return;
+        String base = mapId == null ? "" : mapId.split("@", 2)[0].toLowerCase(java.util.Locale.ROOT);
+        if (base.isBlank() || checkpoint < 0) return;
+        if (community.menus.activityTracker != null) community.menus.activityTracker.markParkourProgress(playerUuid);
+        java.time.Instant now = java.time.Instant.now();
+        String day = ProgressionFormula.beijingDay(now).toString();
+        String payload = "{\"mapBase\":" + ProgressionEngine.JSON.valueToTree(base).toString() + ",\"checkpoint\":" + checkpoint + "}";
+        community.menus.spool.submit(ProgressionEngine.ActivityEvent.of(
+            ProgressionEngine.SOURCE_PARKOUR_SEGMENT,
+            "pk-seg:" + day + ":" + base + ":" + checkpoint,
+            playerUuid, now, payload
+        ));
+    }
+
+    /** 供 CCTParkour 在 Store 保存正式全程成功后反射调用。 */
+    public void recordParkourRun(UUID playerUuid, String runToken, String mapId, long elapsedMs, long previousBestMs, boolean ranked, boolean firstEver) {
+        if (community == null || community.menus.spool == null || !ranked || runToken == null || runToken.isBlank()) return;
+        String base = mapId == null ? "" : mapId.split("@", 2)[0].toLowerCase(java.util.Locale.ROOT);
+        if (base.isBlank() || elapsedMs <= 0) return;
+        if (community.menus.activityTracker != null) community.menus.activityTracker.markParkourProgress(playerUuid);
+        double minRatio = community.menus.progression.parkourPbMinImprovement;
+        boolean pbImproved = previousBestMs > 0 && (previousBestMs - elapsedMs) >= previousBestMs * minRatio;
+        String payload = "{\"mapBase\":" + ProgressionEngine.JSON.valueToTree(base).toString()
+            + ",\"firstEver\":" + firstEver + ",\"pbImproved\":" + pbImproved + "}";
+        community.menus.spool.submit(ProgressionEngine.ActivityEvent.of(
+            ProgressionEngine.SOURCE_PARKOUR_RUN,
+            "pk-run:" + runToken,
+            playerUuid, java.time.Instant.now(), payload
+        ));
     }
     private PaperChatFilter chatFilter;
     cn.cctstudio.cctsystem.core.filter.ReloadingChatFilter chatRules() {
@@ -212,15 +249,23 @@ public final class PaperBootstrap extends JavaPlugin {
             if (config.roles().contains(NodeRole.GAMEPLAY)) {
                 saveResourceIfMissing("teleport.yml");
                 try {
-                    teleport = new PaperTeleport(this, nicknames, vanish, PaperTeleport.supports(config.serverId()));
+                    PaperOfflineLocations offlineLocations = new PaperOfflineLocations(
+                        created.providers(), created.executors().blocking(), logger, config.serverId());
+                    if ("survival".equalsIgnoreCase(config.serverId())) {
+                        offlineLocations.importCmi(getDataFolder().toPath().resolveSibling("CMI").resolve("cmi.sqlite.db"));
+                    }
+                    teleport = new PaperTeleport(this, nicknames, vanish, offlineLocations,
+                        PaperTeleport.supports(config.serverId()));
                 } catch (java.io.IOException | org.bukkit.configuration.InvalidConfigurationException
                     | IllegalArgumentException e) {
                     logger.error("CCTSystem could not load the bundled teleport configuration", e);
                 }
             }
             PaperChatMention chatMention = null;
+            PaperNetworkMentions directory = null;
             if (!config.roles().contains(NodeRole.AUTH_AUTHORITY)) {
                 chatMention = new PaperChatMention(
+                    config.membership(),
                     this,
                     nicknames,
                     vanish,
@@ -230,13 +275,17 @@ public final class PaperBootstrap extends JavaPlugin {
                     logger
                 );
                 chatFilter.setMentions(chatMention);
-                networkChat.setMentions(new PaperNetworkMentions(this, nicknames, vanish, chatMention));
+                directory = new PaperNetworkMentions(this, nicknames, vanish, chatMention);
+                networkChat.setMentions(directory);
+                if (teleport != null) teleport.directory(directory);
                 getServer().getPluginManager().registerEvents(chatMention, this);
             }
             PaperSurvivalShortcutListener survivalShortcut = null;
             if ("survival".equalsIgnoreCase(config.serverId())) {
                 survivalShortcut = new PaperSurvivalShortcutListener(this);
                 getServer().getPluginManager().registerEvents(survivalShortcut, this);
+                getServer().getPluginManager().registerEvents(new SurvivalPlayerRide(this), this);
+                getServer().getPluginManager().registerEvents(new PaperMarketClicks(this), this);
                 configureSurvivalHud(survivalShortcut);
             }
             getServer().getPluginManager().registerEvents(
@@ -258,6 +307,7 @@ public final class PaperBootstrap extends JavaPlugin {
             getServer().getPluginManager().registerEvents(exchangeMenu, this);
             var mailbox = new PaperMailbox(this, created, platformTasks);
             mailbox.register();
+            rewards.gadgets = mailbox.gadgets;
             PaperMembershipMenu membershipMenu = new PaperMembershipMenu(
                 this,
                 created.providers(),
@@ -275,13 +325,26 @@ public final class PaperBootstrap extends JavaPlugin {
             );
             getServer().getPluginManager().registerEvents(membershipMenu, this);
             membershipMenu.community = new CommunityMenus(this,created,messages,titles);
+            membershipMenu.community.mailbox = mailbox;
+            mailbox.gadgets.verifyDelayTicks = membershipMenu.community.progression.gadgetsVerifyDelayTicks;
+            mailbox.gadgets.verifyMaxAttempts = membershipMenu.community.progression.gadgetsVerifyMaxAttempts;
             titleService.setStoreRanks(membershipMenu.community);
-            community=new CommunityNetwork(membershipMenu.community,vanish,nicknames,chatFilter);
+            community=new CommunityNetwork(membershipMenu.community,vanish,nicknames,chatFilter,directory);
             membershipMenu.community.network=community;
             membershipMenu.community.inspect=new PlayerInspect(membershipMenu.community);
-            if(community.node.equals("survival"))new SurvivalParty(membershipMenu.community);
-            if(community.node.equals("duel")||community.node.equals("duels"))
-                membershipMenu.community.duels=DuelParty.create(membershipMenu.community);
+            membershipMenu.community.spool = new EventSpool(membershipMenu.community, membershipMenu.community.progression);
+            membershipMenu.community.activityTracker = new ActivityTracker(membershipMenu.community, membershipMenu.community.spool);
+            if(community.node.equals("survival")){
+                new SurvivalDailyFlight(membershipMenu.community);
+                new SurvivalProgressionHook(membershipMenu.community, membershipMenu.community.spool);
+                new BuildProgressionHook(membershipMenu.community, membershipMenu.community.spool, "survival");
+            }
+            if(community.node.equals("creative")){
+                new BuildProgressionHook(membershipMenu.community, membershipMenu.community.spool, "creative");
+            }
+            if(community.node.equals("duel")||community.node.equals("duels")){
+                new DuelProgressionHook(membershipMenu.community, membershipMenu.community.spool);
+            }
             if (membershipMenu.community.lobby) created.providers().find(BridgeProvider.KEY)
                 .ifPresent(router -> CommunityWeb.register(router,membershipMenu.community));
             PaperMenuController menus = new PaperMenuController(
@@ -305,18 +368,29 @@ public final class PaperBootstrap extends JavaPlugin {
             }
             for (String route : java.util.List.of("friends", "party", "guild")) {
                 var entry = getCommand(route);
-                if (entry != null) entry.setExecutor((sender,command,label,args) -> {
-                    if (!(sender instanceof org.bukkit.entity.Player player)) return true;
-                    if(args.length==0){player.sendMessage(SocialChat.help(route));return true;}
-                    String[] forwarded = new String[args.length + 1];
-                    forwarded[0] = route;
-                    System.arraycopy(args,0,forwarded,1,args.length);
-                    if (args.length > 0 && route.equals("party") && args[0].equalsIgnoreCase("leader")) forwarded[1]="transfer";
-                    return membershipMenu.community.handle(player,forwarded);
-                });
+                if (entry != null) {
+                    entry.setExecutor((sender,command,label,args) -> {
+                        if (!(sender instanceof org.bukkit.entity.Player player)) return true;
+                        if(args.length==0){player.sendMessage(SocialChat.help(route));return true;}
+                        String[] forwarded = new String[args.length + 1];
+                        forwarded[0] = route;
+                        System.arraycopy(args,0,forwarded,1,args.length);
+                        if (args.length > 0 && route.equals("party") && args[0].equalsIgnoreCase("leader")) forwarded[1]="transfer";
+                        return membershipMenu.community.handle(player,forwarded);
+                    });
+                    entry.setTabCompleter((sender,command,alias,args) -> {
+                        String[] forwarded = new String[args.length + 1];
+                        forwarded[0] = route;
+                        System.arraycopy(args,0,forwarded,1,args.length);
+                        return membershipMenu.community.tabComplete(sender,forwarded);
+                    });
+                }
             }
             org.bukkit.command.PluginCommand shoutCommand = getCommand("shout");
-            if (shoutCommand != null) shoutCommand.setExecutor(menus);
+            if (shoutCommand != null) {
+                shoutCommand.setExecutor(menus);
+                shoutCommand.setTabCompleter(menus);
+            }
             registerNicknameCommand("nick", nicknames, messages, true);
             registerNicknameCommand("unnick", nicknames, messages, false);
             registerPlayerCommand("rewards", messages, rewards::open);
@@ -454,6 +528,18 @@ public final class PaperBootstrap extends JavaPlugin {
             if (open) nicknames.command(player, arguments); else nicknames.disable(player);
             return true;
         });
+        command.setTabCompleter((sender, ignored, alias, arguments) -> {
+            if (!open || !(sender instanceof org.bukkit.entity.Player player)
+                || !player.hasPermission("cctsystem.nick") || arguments.length != 1) {
+                return java.util.List.of();
+            }
+            String prefix = arguments[0].toLowerCase(java.util.Locale.ROOT);
+            return java.util.List.of(
+                "setup", "random", "reroll", "apply", "reuse",
+                "edit-name", "edit-skin", "input-name", "input-skin",
+                "rank", "skin", "name", "reset", "off"
+            ).stream().filter(option -> option.startsWith(prefix)).toList();
+        });
     }
 
     private void registerPlayerCommand(
@@ -471,6 +557,7 @@ public final class PaperBootstrap extends JavaPlugin {
             action.accept(player);
             return true;
         });
+        command.setTabCompleter((sender, ignored, alias, arguments) -> java.util.List.of());
     }
 
     private void configurePremiumLogin(CctRuntime created, PaperTaskExecutor tasks) {
@@ -523,22 +610,25 @@ public final class PaperBootstrap extends JavaPlugin {
             ));
         }
         created.registerModule(new IdentityModule());
+        BridgeRpcRouter bridgeRouter = null;
+        BridgeClient bridgeClient = null;
         if (config.bridge().enabled()) {
-            BridgeRpcRouter router = new BridgeRpcRouter();
-            created.providers().register(BridgeProvider.KEY, router);
-            BridgeClient bridgeClient = new BridgeClient(
+            bridgeRouter = new BridgeRpcRouter();
+            created.providers().register(BridgeProvider.KEY, bridgeRouter);
+            bridgeClient = new BridgeClient(
                 config,
                 PlatformType.PAPER,
                 created.bootId(),
                 getPluginMeta().getVersion(),
                 created::activeCapabilities,
-                router,
+                bridgeRouter,
                 created.executors(),
                 logger
             );
             created.providers().register(BridgeRpcClientProvider.KEY, bridgeClient);
             created.addAfterModules(bridgeClient);
         }
+        configureLocalPeerRpc(created, logger, bridgeRouter, bridgeClient);
         org.bukkit.plugin.Plugin authMe = getServer().getPluginManager().getPlugin("AuthMe");
         if (authMe != null && authMe.isEnabled()) {
             PaperAuthMeInstaller.install(created);
@@ -553,6 +643,18 @@ public final class PaperBootstrap extends JavaPlugin {
         if (vault != null && vault.isEnabled()) {
             PaperVaultInstaller.install(created, getServer(), platformTasks);
         }
+        if (created.providers().find(cn.cctstudio.cctsystem.exchange.CurrencyGatewayProvider.KEY).isEmpty()
+            && config.roles().contains(NodeRole.ECONOMY_SOURCE)
+            && config.database().enabled()
+            && config.exchange().sources().stream().anyMatch(source ->
+                source.enabled()
+                    && source.serverId().equalsIgnoreCase(config.serverId())
+                    && source.sourceId().equalsIgnoreCase("parkour_points"))) {
+            created.providers().register(
+                cn.cctstudio.cctsystem.exchange.CurrencyGatewayProvider.KEY,
+                new ParkourCurrencyGateway(created.providers(), created.executors())
+            );
+        }
         org.bukkit.plugin.Plugin luckPerms = getServer().getPluginManager().getPlugin("LuckPerms");
         if (luckPerms != null && luckPerms.isEnabled()) {
             PaperLuckPermsInstaller.install(created, getServer());
@@ -561,12 +663,50 @@ public final class PaperBootstrap extends JavaPlugin {
         created.registerModule(new PointsRpcModule());
         created.registerModule(new ExchangeRuntimeModule());
         created.registerModule(new ExchangeRpcModule());
+        created.registerModule(new RemoteExchangeModule());
         created.registerModule(new PromotionRuntimeModule());
         configureMembership(created, logger);
         created.registerModule(new RedeemRuntimeModule());
         created.registerModule(new RedeemRpcModule());
         created.registerModule(new RemoteRedeemModule());
         created.registerModule(new PaperAdminRpcModule(this));
+    }
+
+    private void configureLocalPeerRpc(
+        CctRuntime runtime,
+        PaperLogger logger,
+        BridgeRpcRouter localRouter,
+        BridgeRpcClient remoteFallback
+    ) {
+        var local = YamlConfiguration.loadConfiguration(getDataFolder().toPath().resolve("membership-local.yml").toFile());
+        if (!local.getBoolean("enabled")) {
+            return;
+        }
+        String authorityId = local.getString("authority-server-id", "lobby");
+        if (authorityId == null || !authorityId.matches("[a-z0-9][a-z0-9_-]{0,63}")) {
+            throw new IllegalArgumentException("Invalid membership-local.yml authority-server-id");
+        }
+        java.util.Map<String, Integer> ports = new java.util.HashMap<>(LoopbackPeerRpc.defaultPorts());
+        var configured = local.getConfigurationSection("peer-ports");
+        if (configured != null) {
+            for (String serverId : configured.getKeys(false)) {
+                int port = configured.getInt(serverId, -1);
+                if (port >= 1024 && port <= 65535) {
+                    ports.put(serverId, port);
+                }
+            }
+        }
+        LoopbackPeerRpc peerRpc = new LoopbackPeerRpc(
+            runtime,
+            logger,
+            authorityId,
+            ports,
+            local.getString("secret", ""),
+            localRouter,
+            remoteFallback
+        );
+        runtime.providers().register(LocalRpcClientProvider.KEY, peerRpc);
+        runtime.addAfterModules(peerRpc);
     }
 
     private void configureMembership(CctRuntime runtime, PaperLogger logger) {

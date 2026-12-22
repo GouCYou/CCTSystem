@@ -44,7 +44,7 @@ final class PaperTeleportCommands implements Listener {
     void register() {
         plugin.getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
             var registrar = event.registrar();
-            registrar.register("tp", "直接传送到玩家身边", command("tp", FORCE));
+            registrar.register("tp", "传送到玩家身边或拉取玩家，管理员可直接传送", command("tp", requestsEnabled ? USE : FORCE));
             registrar.register("tpforce", "直接传送玩家", command("tpforce", FORCE));
             registrar.register("tphere", "邀请玩家传送过来，管理员可直接传送", command("tphere", requestsEnabled ? USE : FORCE));
             if (requestsEnabled) {
@@ -69,7 +69,7 @@ final class PaperTeleportCommands implements Listener {
                 CommandSender sender = source.getSender();
                 if (!canUse(sender)) {
                     teleport.send(sender, "permission");
-                } else if (action.equals("tp") && (!(sender instanceof Player) || vanillaArguments(args))) {
+                } else if (action.equals("tp") && canForce(sender) && (!(sender instanceof Player) || vanillaArguments(args))) {
                     plugin.getServer().dispatchCommand(sender, "minecraft:tp " + String.join(" ", args));
                 } else {
                     teleport.execute(sender, action, args);
@@ -78,12 +78,12 @@ final class PaperTeleportCommands implements Listener {
 
             @Override
             public Collection<String> suggest(CommandSourceStack source, String[] args) {
-                return teleport.suggest(source.getSender(), action.equals("tp") ? "tpforce" : action, args);
+                return teleport.suggest(source.getSender(), action, args);
             }
 
             @Override
             public boolean canUse(CommandSender sender) {
-                if (action.equals("tphere") && canForce(sender)) return true;
+                if ((action.equals("tp") || action.equals("tphere")) && canForce(sender)) return true;
                 return permission.equals(FORCE) ? canForce(sender) : sender.hasPermission(permission);
             }
         };
@@ -105,14 +105,26 @@ final class PaperTeleportCommands implements Listener {
         int firstArgument = cmi ? 2 : 1;
         String action = action(parts);
 
+        // Explicit CMI invocations retain CMI's own permission and argument checks.
+        if (explicitCmiTp(label, parts)) return;
         if (action.equals("teleport")) action = "tp";
         Player player = event.getPlayer();
         if (action.equals("tp")) {
-            if (!canForce(player)) {
+            if (canForce(player)) {
+                if (!label.startsWith("minecraft:")) {
+                    event.setMessage("/" + PREFIX + "tp" + arguments(parts, firstArgument));
+                }
+            } else if (requestsEnabled && player.hasPermission(USE)) {
+                String[] rawArgs = Arrays.copyOfRange(parts, firstArgument, parts.length);
+                if (label.startsWith("minecraft:") || vanillaArguments(rawArgs)) {
+                    event.setCancelled(true);
+                    teleport.send(player, "blocked-command");
+                } else {
+                    event.setMessage("/" + PREFIX + "tp" + arguments(parts, firstArgument));
+                }
+            } else {
                 event.setCancelled(true);
                 teleport.send(player, "blocked-command");
-            } else if (!label.startsWith("minecraft:")) {
-                event.setMessage("/" + PREFIX + "tp" + arguments(parts, firstArgument));
             }
             return;
         }
@@ -147,10 +159,14 @@ final class PaperTeleportCommands implements Listener {
     public void onCommandSend(PlayerCommandSendEvent event) {
         Player player = event.getPlayer();
         event.getCommands().removeIf(label -> {
+            if ("cmi:tp".equalsIgnoreCase(label)) return false;
             String action = commandName(label);
-            if (isHere(action)) {
-                if (label.contains(":") && !label.startsWith(PREFIX)) return true;
-                return !(action.equals("tphere") && canForce(player) || requestsEnabled && player.hasPermission(USE));
+            if (action.equals("tp") || isHere(action)) {
+                if (label.contains(":") && !label.startsWith(PREFIX)) {
+                    return !(action.equals("tp") && canForce(player) && label.startsWith("minecraft:"));
+                }
+                return !((action.equals("tp") || action.equals("tphere")) && canForce(player)
+                    || requestsEnabled && player.hasPermission(USE));
             }
             return DISABLED_CMI.contains(action)
                 || REQUEST_COMMANDS.contains(action) && label.contains(":") && !label.startsWith(PREFIX)
@@ -158,6 +174,11 @@ final class PaperTeleportCommands implements Listener {
                 || !canForce(player)
                     && (isForceAlias(label, action) || redirectsTeleport(label, new HashSet<>()));
         });
+    }
+
+    static boolean explicitCmiTp(String label, String[] parts) {
+        return label.equals("cmi:tp") || ((label.equals("cmi") || label.equals("cmi:cmi"))
+            && parts.length > 1 && parts[1].equalsIgnoreCase("tp"));
     }
 
     private static boolean isHere(String action) {

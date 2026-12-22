@@ -35,15 +35,6 @@ enum MentionColorPreset {
         this.icon = icon;
     }
 
-    String requiredRank() {
-        return switch(this) {
-            case GOLD -> "default";
-            case SAKURA, OCEAN, MINT -> "vip";
-            case VIOLET, SUNSET, AURORA -> "mvp";
-            case CRIMSON, FROST, PEACH -> "mvpp";
-        };
-    }
-
     String key() {
         return key;
     }

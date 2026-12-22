@@ -1,0 +1,102 @@
+# CCTStudio 全服等级、公会合作与装扮交付版本化配置
+# 所有日/周周期均按北京时间（Asia/Shanghai）00:00、周一 00:00 左闭右开切分。
+rule-version: '2026-12-v1'
+
+# 试运行开关：false 为正式发奖；设为 true 时仅记录行为数据，不发放个人经验、公会经验或公会币。
+shadow-mode: false
+
+# 统一行为事件允许的最大延迟入账时间（小时），超时转入 REVIEW 核对队列。
+late-event-max-hours: 24
+
+personal:
+  enabled: true
+  # 每周活跃达标默认不自动发限时点券，如需手动发放请使用 /cctadmin wallet give。
+  weekly-temporary-points-enabled: false
+  weekly-temporary-points-days: 28
+  weekly-temporary-points-week-3: 10
+  weekly-temporary-points-week-5: 15
+  online:
+    first-tier-minutes: 120
+    first-tier-xp-per-minute: 40
+    second-tier-minutes: 120
+    second-tier-xp-per-minute: 10
+    daily-online-cap: 6000
+    milestone-15m-xp: 2000
+    milestone-30m-xp: 3000
+  units:
+    xp-per-unit: 1000
+    daily-unit-cap: 10
+    daily-total-cap: 21000
+  weekly:
+    day-3-bonus-xp: 6000
+    day-5-bonus-xp: 11000
+
+guild:
+  enabled: true
+  # 关闭旧版 cct_guild_tasks 直接发奖路径，统一由新任务板与不可变流水结算。
+  legacy-tasks-enabled: false
+  # 新成员满多少小时后可贡献周项目（建会会长豁免）。
+  weekly-join-cooldown-hours: 24
+  # 周一前多少小时内允许会长/副会长切换本周项目（任一项目已领奖即锁定）。
+  project-switch-window-hours: 24
+  # 5 级起每周展示主题价格与有效期
+  weekly-theme-sku: 'weekly_theme'
+  weekly-theme-min-level: 5
+  weekly-theme-cost: 50
+  weekly-theme-days: 7
+  weekly-theme-renew-window-hours: 24
+
+sources:
+  online:
+    enabled: true
+    sample-seconds: 10
+    active-action-window-seconds: 90
+    movement-window-seconds: 60
+    min-movement-samples: 3
+    min-distinct-blocks: 3
+  survival:
+    enabled: true
+    elitemobs-kills: true
+    elitemobs-quests: true
+    elitemobs-dungeons: true
+    # 精英击杀最低有效伤害占比（5%）与死亡距离（64 格）、最近参战时间（60 秒）
+    elite-min-damage-share: 0.05
+    elite-max-distance: 64.0
+    elite-recent-combat-seconds: 60
+    # 副本在场最低占比（60%）与最低有效战斗/支援记录次数
+    dungeon-min-presence-ratio: 0.60
+    dungeon-min-actions: 2
+    dungeon-daily-template-cap: 2
+    # 正式任务白名单（为空时不自动接受未审核自定义任务，上线前填写正式任务 ID）
+    elite-quest-whitelist: []
+    fishing: true
+    # 无可靠自然方块来源标记时默认关闭矿石分支
+    ore-branch: false
+    crop-branch: true
+    manual-build: true
+    daily-quest-unit-cap: 3
+    daily-gather-unit-cap: 4
+  parkour:
+    enabled: true
+    pb-min-improvement-ratio: 0.02
+  creative:
+    enabled: true
+    retention-delay-minutes: 10
+    coords-per-unit: 60
+    edit-session-minutes: 10
+    edit-session-min-distinct-minutes: 5
+    edit-session-min-retained-changes: 15
+    bulk-edit-max-credit: 15
+  duels:
+    enabled: true
+    min-duration-seconds: 45
+    max-matches-per-opponent-daily: 4
+
+migration:
+  enabled: true
+  fixed-claim-prefix: 'legacy-v1'
+
+store:
+  delivery-enabled: true
+  gadgets-verify-delay-ticks: 20
+  gadgets-verify-max-attempts: 5

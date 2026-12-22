@@ -12,7 +12,9 @@ public record ChatFilterSettings(
     boolean normalizeLeetspeak,
     List<String> words,
     List<String> allowlist,
-    Map<String, Integer> commands
+    Map<String, Integer> commands,
+    Boolean blockServerAddresses,
+    List<String> allowedServerHosts
 ) {
     public ChatFilterSettings {
         replacement = replacement == null || replacement.isEmpty() ? "*" : replacement;
@@ -20,6 +22,9 @@ public record ChatFilterSettings(
         words = words == null ? List.of() : List.copyOf(words);
         allowlist = allowlist == null ? List.of() : List.copyOf(allowlist);
         commands = normalizeCommands(commands);
+        blockServerAddresses = blockServerAddresses == null || blockServerAddresses;
+        allowedServerHosts = allowedServerHosts == null ? List.of("cctstudio.cn", "goucyou.github.io")
+            : List.copyOf(allowedServerHosts);
     }
 
     private static Map<String, Integer> normalizeCommands(Map<String, Integer> source) {

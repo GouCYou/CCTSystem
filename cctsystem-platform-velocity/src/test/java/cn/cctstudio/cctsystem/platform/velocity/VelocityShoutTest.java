@@ -35,6 +35,7 @@ class VelocityShoutTest {
         assertEquals(Set.of(target), rendered.targets());
         assertTrue(hasMentionClick(rendered.component()));
         assertTrue(hasColor(rendered.component(), TextColor.color(0xFF512F)));
+        assertTrue(hasColor(rendered.component(), TextColor.color(0xF09819)));
     }
 
     @Test

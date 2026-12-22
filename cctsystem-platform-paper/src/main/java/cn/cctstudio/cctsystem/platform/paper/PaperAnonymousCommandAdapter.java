@@ -51,16 +51,17 @@ final class PaperAnonymousCommandAdapter implements Listener {
             return;
         }
         String original = parts[targetIndex];
-        boolean teleport = "tp".equals(command) || "teleport".equals(command);
+        String effective = command;
         if ("cmi".equals(command)) {
-            String subcommand = commandName(parts[1]);
-            teleport = "tp".equals(subcommand) || "teleport".equals(subcommand);
+            effective = commandName(parts[1]);
         }
+        boolean teleport = "tp".equals(effective) || "teleport".equals(effective);
+        boolean twoTarget = teleport || "tpa".equals(effective);
         int arguments = parts.length - targetIndex;
         if (!teleport || arguments != 3 && arguments != 5) {
             parts[targetIndex] = nicknames.commandTarget(original);
         }
-        if (teleport && arguments == 2) {
+        if (twoTarget && arguments == 2) {
             parts[targetIndex + 1] = nicknames.commandTarget(parts[targetIndex + 1]);
         }
         String updated = String.join(" ", parts);

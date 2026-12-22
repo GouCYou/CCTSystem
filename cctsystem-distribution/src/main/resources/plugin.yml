@@ -47,6 +47,10 @@ commands:
     aliases: [v]
     permission: cctsystem.vanish
 permissions:
+  cctplayerinspect.use:
+    default: true
+  cctplayerinspect.invite:
+    default: true
   cctsystem.community.admin:
     default: op
   cctsystem.use:
@@ -78,6 +82,9 @@ permissions:
   cctsystem.reward.mvpp:
     default: false
 softdepend:
+  - PlayerReport
+  - StrikePractice
+  - EliteMobs
   - AuthMe
   - PlayerPoints
   - Vault
@@ -89,3 +96,7 @@ softdepend:
   - AntiRedstoneClock-Remastered
   - CMI
   - DeluxeHub
+  - GadgetsMenu
+  - PlotSquared
+  - CCTParkour
+  - CCTCreative

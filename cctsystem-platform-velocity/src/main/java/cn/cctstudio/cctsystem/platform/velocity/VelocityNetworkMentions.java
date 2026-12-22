@@ -75,6 +75,13 @@ final class VelocityNetworkMentions {
             output.writeUTF("MENTION_DIRECTORY");
             output.writeShort(candidates.size());
             for (Profile profile : candidates) output.writeUTF(profile.name());
+            // Keep the original name list intact for backends still on the previous version.
+            if (bytes.size() + candidates.size() * 8 <= 32766) {
+                for (Profile profile : candidates) {
+                    output.writeInt(profile.startRgb());
+                    output.writeInt(profile.endRgb());
+                }
+            }
         }
         connection.sendPluginMessage(channel, bytes.toByteArray());
     }

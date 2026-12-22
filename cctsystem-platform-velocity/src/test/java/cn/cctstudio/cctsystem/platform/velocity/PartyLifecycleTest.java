@@ -44,7 +44,7 @@ class PartyLifecycleTest {
             lifecycle.sweep(db,a::equals,0);
             lifecycle.sweep(db,id->true,60);
             lifecycle.sweep(db,a::equals,61);
-            s.execute("INSERT INTO cct_group_requests VALUES('team','x','invite',UTC_TIMESTAMP()+INTERVAL 50 SECOND)");
+            s.execute("INSERT INTO cct_group_requests(gid,uid,mode,expires) VALUES('team','x','invite',UTC_TIMESTAMP()+INTERVAL 50 SECOND)");
             lifecycle.sweep(db,a::equals,122);
             try(var r=s.executeQuery("SELECT COUNT(*) FROM cct_groups")){r.next();assertEquals(2,r.getInt(1));}
             s.execute("DELETE FROM cct_group_requests");

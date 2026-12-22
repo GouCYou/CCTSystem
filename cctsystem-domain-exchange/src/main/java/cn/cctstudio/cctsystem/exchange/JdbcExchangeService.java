@@ -90,6 +90,11 @@ final class JdbcExchangeService implements ExchangeService {
 
     @Override
     public CompletionStage<Boolean> grantSocialBindingReward(UUID playerUuid) {
+        if (!sources.containsKey("survival_coins")) {
+            return CompletableFuture.failedFuture(new ExchangeException(
+                "SOCIAL_REWARD_UNAVAILABLE", "Social binding reward is only supported on the survival economy node", false
+            ));
+        }
         return store.claimSocialCoinReward(playerUuid).thenCompose(claimed -> {
             if (!claimed) return CompletableFuture.completedFuture(false);
             return currency.deposit(playerUuid, new BigDecimal("1000.00"))
@@ -104,6 +109,16 @@ final class JdbcExchangeService implements ExchangeService {
                     return store.completeSocialCoinReward(playerUuid).thenApply(ignored -> true);
                 });
         });
+    }
+
+    @Override
+    public CompletionStage<ExchangeQuotaResetResult> resetWeeklyQuota(UUID playerUuid) {
+        return store.resetWeeklyQuota(playerUuid, clock.instant());
+    }
+
+    @Override
+    public CompletionStage<ExchangeQuotaResetResult> resetAllWeeklyQuotas() {
+        return store.resetAllWeeklyQuotas(clock.instant());
     }
 
     private CompletionStage<ExchangeResult> withdraw(

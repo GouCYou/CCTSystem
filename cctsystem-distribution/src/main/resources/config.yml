@@ -24,19 +24,26 @@ bridge:
   request-timeout-seconds: 8
 
 exchange:
-  weekly-limit-points: 300
+  weekly-limit-points: 500
   timezone: Asia/Shanghai
-  # Configure a source only on the server that owns that currency.
-  # sources:
-  #   - source-id: survival_coins
-  #     server-id: survival
-  #     currency-display-name: 生存金币
-  #     currency-units-per-point: 100.00
-  #     cap-group: global_currency_exchange
-  #     enabled: true
-  sources: []
+  # Configure enabled exchange sources across Paper nodes so players can switch servers in /cct exchange.
+  sources:
+    - source-id: survival_coins
+      server-id: survival
+      currency-display-name: 生存金币
+      currency-units-per-point: 100.00
+      cap-group: global_currency_exchange
+      enabled: true
+    - source-id: parkour_points
+      server-id: parkour
+      currency-display-name: 跑酷积分
+      currency-units-per-point: 10.00
+      cap-group: global_currency_exchange
+      enabled: true
 
 membership:
+  # VIP、VIP+、MVP、MVP+ 各自新增的配色数，总和为 9，默认配色免费。
+  mention-color-unlocks: [2, 2, 2, 3]
   quote-ttl-seconds: 60
   max-purchase-days: 365
   purchase-blocked-groups: [helper, mod, admin, owner]
@@ -46,14 +53,14 @@ membership:
       priority: 100
       luck-perms-group: vip
       duration-days: 30
-      binding-required: true
-      allow-temporary: false
+      binding-required: false
+      allow-temporary: true
       binding-offers:
-        - {enabled: false, provider: any, off-bps: 2000, start: null, end: null}
-      price-points: 100
+        - {enabled: true, provider: any, off-bps: 3334, start: null, end: null}
+      price-points: 150
       upgrade-credit-rate-bps: 8000
       display-material: GOLD_INGOT
-      benefits: [专属称号, 专属每日礼包 + 一次性礼包, 4 种艾特配色, 可开启 4 星神秘箱, 箱子商店数量 15 个, 1.2 倍金钱获取, 5 个领地，最大 300×300, 创造服 2 个地皮, 2 只宠物，1.5 倍升级, 切换 PVP 状态, 远程末影箱, 大厅飞行]
+      benefits: [专属称号, 专属每日礼包 + 一次性礼包, 可开启 4 星神秘箱, 箱子商店数量 15 个, 1.2 倍金钱获取, 5 个领地，最大 300×300, 创造服 2 个地皮, 创造服可使用创世神（限自己地皮）, 2 只宠物，1.5 倍升级, 可捕捉 55 种生物, 切换 PVP 状态, 远程末影箱, 大厅飞行]
       enabled: true
     - key: vip_plus
       display-name: VIP+
@@ -61,13 +68,13 @@ membership:
       luck-perms-group: vipp
       duration-days: 30
       binding-required: true
-      allow-temporary: false
+      allow-temporary: true
       binding-offers:
-        - {enabled: false, provider: any, off-bps: 2000, start: null, end: null}
-      price-points: 200
+        - {enabled: false, provider: any, off-bps: 1667, start: null, end: null}
+      price-points: 300
       upgrade-credit-rate-bps: 8000
       display-material: DIAMOND
-      benefits: [包含VIP全部权益, 箱子商店数量 20 个, 1.5 倍金钱获取, 8 个领地，最大 400×400, 创造服 3 个地皮, 3 只宠物，2.0 倍升级, 解锁高级战令, 远程铁砧, 支持跨服喊话, 每日飞行消耗 500 点]
+      benefits: [包含VIP全部权益, 箱子商店数量 20 个, 1.5 倍金钱获取, 8 个领地，最大 400×400, 创造服 3 个地皮, 可设置创造服地皮天气, 3 只宠物，2.0 倍升级, 可捕捉 67 种生物, 解锁高级战令, 远程铁砧, 支持跨服喊话, 每日飞行消耗 1000 点]
       enabled: true
     - key: mvp
       display-name: MVP
@@ -75,13 +82,13 @@ membership:
       luck-perms-group: mvp
       duration-days: 30
       binding-required: true
-      allow-temporary: false
+      allow-temporary: true
       binding-offers:
         - {enabled: false, provider: any, off-bps: 2000, start: null, end: null}
-      price-points: 400
+      price-points: 600
       upgrade-credit-rate-bps: 8000
       display-material: EMERALD
-      benefits: [包含VIP+全部权益, 可创建公会, 7 种艾特配色, 可开启 5 星神秘箱, 箱子商店数量 25 个, 1.8 倍金钱获取, 12 个领地，最大 600×600, 创造服 4 个地皮, 4 只宠物，2.5 倍升级, 高级生物捕捉, 每日飞行消耗 2000 点]
+      benefits: [包含VIP+全部权益, 可创建公会, 可开启 5 星神秘箱, 箱子商店数量 25 个, 1.8 倍金钱获取, 12 个领地，最大 600×600, 创造服 4 个地皮, 可合并自己的地皮, 4 只宠物，2.5 倍升级, 可捕捉 74 种生物, 每日飞行消耗 5000 点]
       enabled: true
     - key: mvp_plus
       display-name: MVP+
@@ -89,13 +96,13 @@ membership:
       luck-perms-group: mvpp
       duration-days: 30
       binding-required: true
-      allow-temporary: false
+      allow-temporary: true
       binding-offers:
         - {enabled: false, provider: any, off-bps: 2000, start: null, end: null}
-      price-points: 800
+      price-points: 1200
       upgrade-credit-rate-bps: 8000
       display-material: NETHER_STAR
-      benefits: [包含MVP全部权益, 10 种艾特配色, 箱子商店数量 30 个, 2.0 倍金钱获取, 20 个领地，最大 1000×1000, 创造服 5 个地皮, 5 只宠物，3.0 倍升级, 最大范围生物捕捉, 无限飞行, 骑乘装饰宠物, 彩色宠物名, 神秘宝库一键多开]
+      benefits: [包含MVP全部权益, 箱子商店数量 30 个, 2.0 倍金钱获取, 20 个领地，最大 1000×1000, 创造服 5 个地皮, 可与他人互相同意后合并地皮, 5 只宠物，3.0 倍升级, 可捕捉 77 种生物, 无限飞行, 骑乘装饰宠物, 彩色宠物名, 神秘宝库一键多开]
       enabled: true
 
 promotion:

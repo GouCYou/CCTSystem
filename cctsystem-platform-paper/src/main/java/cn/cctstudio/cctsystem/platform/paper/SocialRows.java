@@ -31,7 +31,12 @@ final class SocialRows {
     static boolean can(String[] team,String op){
         if(team[11]==null&&op.equals("invite"))return true;
         if(team[11]==null&&team[1].equals("admin"))return Set.of("invite","kick").contains(op);
+        if(team[11]!=null&&Set.of("style","buy","equip","project").contains(op))
+            return canManageGuildShop(team);
         return team[1].equals("leader") || team[1].equals("deputy")&&Set.of("kick","approve","invite","notice").contains(op)
             || team[1].equals("admin")&&Arrays.asList(team[10].split(",")).contains(op);
+    }
+    static boolean canManageGuildShop(String[] team){
+        return team!=null&&team[11]!=null&&(team[1].equals("leader")||team[1].equals("deputy"));
     }
 }

@@ -92,6 +92,34 @@ final class ReloadingChatFilterTest {
         org.junit.jupiter.api.Assertions.assertFalse(filter.isChatCommand("/login secret"));
     }
 
+    @Test void filtersExternalServersWithoutBlockingLocalAddressesOrVersions() throws Exception {
+        var rules = filter("""
+            {"enabled":true,"commands":{"msg":1},"words":[]}
+            """);
+        for (var address : java.util.List.of("203.0.113.7:25565","play.example.net","mc。example。cn",
+            "mc . example . xyz : 19132","[2001:db8::42]:25565","2001:db8::a","play[.]example.com",
+            "mc.exa&ample.net","ＭＣ．ＥＸＡＭＰＬＥ．ＣＯＭ","cctstudio.cn.example.org")) {
+            assertEquals("来"+"*".repeat(address.length())+"玩",rules.filter("来"+address+"玩"),address);
+        }
+        for (var normal : java.util.List.of("1.21.11","26.4","在 123.5 64 -30.1","12:30:59","www.cctstudio.cn",
+            "cctstudio.cn:25565","https://goucyou.github.io/","你好。明天见","999.999.999.999")) {
+            assertEquals(normal,rules.filter(normal));
+        }
+        assertEquals("/msg Alex **********",rules.filterCommand("/msg Alex mc.test.cn"));
+        assertEquals(java.util.List.of("***","****","***","欢迎"),rules.filterSign(java.util.List.of("mc.","test",".cn","欢迎")));
+    }
+
+    @Test void canConfigureAllowedHosts() throws Exception {
+        var rules = filter("""
+            {"enabled":true,"allowedServerHosts":["example.net"]}
+            """);
+        assertEquals("mc.example.net",rules.filter("mc.example.net"));
+        assertEquals("*".repeat(14),rules.filter("badexample.net"));
+        var doc = rules.document();
+        rules.saveDocument("{\"enabled\":true,\"blockServerAddresses\":false}",doc.revision());
+        assertEquals("test.org",rules.filter("test.org"));
+    }
+
     private ReloadingChatFilter filter(String json) throws Exception {
         Path file = temporaryDirectory.resolve("chat-filter.json");
         Files.writeString(file, json);

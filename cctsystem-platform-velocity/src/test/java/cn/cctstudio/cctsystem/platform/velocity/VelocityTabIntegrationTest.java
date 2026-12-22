@@ -44,4 +44,12 @@ final class VelocityTabIntegrationTest {
         assertEquals("vipp", VelocityTabIntegration.sortRank(2));
         assertEquals("default", VelocityTabIntegration.sortRank(0));
     }
+
+    @Test
+    void onlyRecoverMissingCrossServerListWithoutVanish() {
+        assertEquals(true, TabRecovery.needsList(true, false, false));
+        assertEquals(false, TabRecovery.needsList(true, true, false));
+        assertEquals(false, TabRecovery.needsList(false, false, false));
+        assertEquals(false, TabRecovery.needsList(true, false, true));
+    }
 }

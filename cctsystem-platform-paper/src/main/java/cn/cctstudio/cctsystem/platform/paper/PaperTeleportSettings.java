@@ -14,6 +14,7 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
@@ -126,26 +127,46 @@ final class PaperTeleportSettings {
     }
 
     Component message(String key, Map<String, Component> values) {
-        Component result = message(key);
+        Component result = bold(message(key));
         for (var entry : values.entrySet()) {
+            Component value = entry.getValue();
+            if (value.decoration(TextDecoration.BOLD) == TextDecoration.State.NOT_SET) {
+                value = bold(value);
+            }
+            Component replacement = value;
             result = result.replaceText(builder -> builder.matchLiteral("{" + entry.getKey() + "}")
-                .replacement(entry.getValue()));
+                .replacement(replacement));
         }
         return result;
     }
 
     Component text(String path) {
-        return text(path, "", Component.empty());
+        Component component = text(path, "", Component.empty());
+        return path.startsWith("messages.") || path.startsWith("buttons.") ? bold(component) : component;
     }
 
     private Component text(String path, String placeholder, Component value) {
-        return format(yaml.getString(path), placeholder, value);
+        String template = yaml.getString(path);
+        if (template != null && path.startsWith("messages.")) template = template.replace('。', '.');
+        return format(template, placeholder, value);
     }
 
     private static Component format(String value, String placeholder, Component replacement) {
         Component component = COLORS.deserialize((value == null ? "" : value).replace('§', '&'));
         return placeholder.isEmpty() ? component : component.replaceText(builder ->
             builder.matchLiteral(placeholder).replacement(replacement));
+    }
+
+    static Component unbold(Component component) {
+        return component.decoration(TextDecoration.BOLD, false)
+            .children(component.children().stream().map(PaperTeleportSettings::unbold).toList());
+    }
+
+    private static Component bold(Component component) {
+        Component styled = component.decoration(TextDecoration.BOLD) == TextDecoration.State.FALSE
+            ? component
+            : component.decoration(TextDecoration.BOLD, true);
+        return styled.children(styled.children().stream().map(PaperTeleportSettings::bold).toList());
     }
 
     private long seconds(String path, long minimum) {

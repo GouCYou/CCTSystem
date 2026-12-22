@@ -1,15 +1,15 @@
 # required-rank 为最低有效会员等级，default 不限，也可以填 vip、vip_plus、mvp、mvp_plus。称号购买和佩戴共用要求。
 # 专区和商品均可用 icon 指定物品材质，也兼容 material，未设置或无效时显示 NAME_TAG。
-# 专区和商品的 slot 从 0 开始，每页可用 9 到 44。省略、越界或重复时自动安排空位。
+# 专区和商品的 slot 从 0 开始，每页可用 9 到 44。省略、越界或重复时自动居中安排空位。
 sections:
   membership:
-    slot: 21
     name: 会员专区
+    description: 查看会员权益、开通或续费
     icon: NETHER_STAR
     action: membership
   titles:
-    slot: 23
     name: 称号专区
+    description: 购买个性前缀与后缀称号
     icon: NAME_TAG
     products:
       star:
@@ -32,21 +32,127 @@ sections:
         type: PREFIX
         value: '&6[筑梦师]'
   cosmetics:
-    slot: 25
     name: 装扮专区
+    description: 购买神秘之尘与五星神秘箱
     icon: ENDER_CHEST
     products:
-      dust:
-        enabled: false
-        name: 神秘之尘
+      dust_1:
+        enabled: true
+        slot: 20
+        name: 神秘之尘 ×50
         icon: GLOWSTONE_DUST
-        price: 20
+        price: 30
         required-rank: default
         allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_DUST
+        value: '50'
+      dust_2:
+        enabled: true
+        slot: 21
+        name: 神秘之尘 ×100
+        icon: GLOWSTONE_DUST
+        price: 55
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
         type: MYSTERY_DUST
         value: '100'
+      dust_3:
+        enabled: true
+        slot: 22
+        name: 神秘之尘 ×200
+        icon: GLOWSTONE_DUST
+        price: 100
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_DUST
+        value: '200'
+      dust_4:
+        enabled: true
+        slot: 23
+        name: 神秘之尘 ×500
+        icon: GLOWSTONE_DUST
+        price: 230
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_DUST
+        value: '500'
+      dust_5:
+        enabled: true
+        slot: 24
+        name: 神秘之尘 ×1000
+        icon: GLOWSTONE_DUST
+        price: 420
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_DUST
+        value: '1000'
+      box_1:
+        enabled: true
+        slot: 29
+        name: 五星神秘箱 ×1
+        icon: ENDER_CHEST
+        price: 30
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        box-type: NORMAL_MYSTERY_BOX_5
+        type: MYSTERY_BOX
+        value: '1'
+      box_2:
+        enabled: true
+        slot: 30
+        name: 五星神秘箱 ×3
+        icon: ENDER_CHEST
+        price: 85
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        box-type: NORMAL_MYSTERY_BOX_5
+        type: MYSTERY_BOX
+        value: '3'
+      box_3:
+        enabled: true
+        slot: 31
+        name: 五星神秘箱 ×5
+        icon: ENDER_CHEST
+        price: 135
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        box-type: NORMAL_MYSTERY_BOX_5
+        type: MYSTERY_BOX
+        value: '5'
+      box_4:
+        enabled: true
+        slot: 32
+        name: 五星神秘箱 ×10
+        icon: ENDER_CHEST
+        price: 250
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        box-type: NORMAL_MYSTERY_BOX_5
+        type: MYSTERY_BOX
+        value: '10'
+      box_5:
+        enabled: true
+        slot: 33
+        name: 五星神秘箱 ×20
+        icon: ENDER_CHEST
+        price: 460
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        box-type: NORMAL_MYSTERY_BOX_5
+        type: MYSTERY_BOX
+        value: '20'
 guild:
-  price: 50
+  price: 100
   capacities: [10, 15, 20, 25, 30, 35, 40, 45, 48, 50]
   styles:
     aqua: {name: 青色, level: 6, cost: 100, color: b}
@@ -57,4 +163,10 @@ guild:
   tasks:
     checkin: {enabled: false, goal: 5, coins: 10, xp: 10}
     fishing: {enabled: false, goal: 20, coins: 20, xp: 20}
+survival-flight:
+  enabled: true
+  timezone: Asia/Shanghai
+  quotas:
+    vipp: 1000
+    mvp: 5000
 qq-checkin: {enabled: false, temporary: 5, days: 7}

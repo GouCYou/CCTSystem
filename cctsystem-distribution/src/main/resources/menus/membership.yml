@@ -1,9 +1,9 @@
-rows: 5
+rows: 6
 title-key: menus.membership.title
 fill:
   enabled: true
   material: BLACK_STAINED_GLASS_PANE
-  slots: [0-8, 36-44]
+  slots: [0-8, 45-53]
 items:
   left:
     slot: 3
@@ -35,23 +35,43 @@ items:
     material: NETHER_STAR
     action: PURCHASE_MEMBERSHIP
     value: mvp_plus
+  vip_benefits:
+    slot: 28
+    material: BOOK
+    action: VIEW_BENEFITS
+    value: vip
+  vip_plus_benefits:
+    slot: 30
+    material: BOOK
+    action: VIEW_BENEFITS
+    value: vip_plus
+  mvp_benefits:
+    slot: 32
+    material: BOOK
+    action: VIEW_BENEFITS
+    value: mvp
+  mvp_plus_benefits:
+    slot: 34
+    material: BOOK
+    action: VIEW_BENEFITS
+    value: mvp_plus
   back:
-    slot: 37
+    slot: 46
     material: ARROW
     action: OPEN_PERSONAL
   store:
-    slot: 39
+    slot: 48
     material: CHEST
     action: OPEN_STORE
   compare:
-    slot: 40
-    material: BOOK
+    slot: 49
+    material: ENCHANTED_BOOK
     action: TOGGLE_BENEFITS
   discount:
-    slot: 41
+    slot: 50
     material: NAME_TAG
     action: DISCOUNT
   close:
-    slot: 43
+    slot: 52
     material: BARRIER
     action: CLOSE

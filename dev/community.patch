@@ -1,0 +1,44 @@
+--- a/Lobby2/plugins/DeluxeHub/config.yml
++++ b/Lobby2/plugins/DeluxeHub/config.yml
+@@ -340,2 +340,12 @@
+     #     - "[MESSAGE] 暂未完成！"
++    account:
++      material: PLAYER_HEAD
++      username: "%player_name%"
++      amount: 1
++      slot: 1
++      display_name: "&r&a个人中心&7(右键打开)"
++      lore:
++        - '&r&7查看会员、点券与好友'
++      actions:
++        - "[COMMAND] cct"
+     jukebox:
+@@ -343,3 +353,3 @@
+       amount: 1
+-      slot: 1
++      slot: 2
+       display_name: "&a音乐盒&7(右键打开)"
+--- a/Lobby2/plugins/Citizens/saves.yml
++++ b/Lobby2/plugins/Citizens/saves.yml
+@@ -602,3 +602,3 @@
+         commands:
+-        - command: cct vip
++        - command: cct store
+           hand: RIGHT
+@@ -639,3 +639,3 @@
+     traitnames: spawned,owner,scoreboardtrait,rotationtrait,commandtrait,skinlayers,skintrait,lookclose,equipment,type,inventory,sittrait,hologramtrait,location
+-    name: '&6&l会员特权<br>&r&f&l右键查看与开通会员'
++    name: '&6&l点券商店<br>&r&f&l右键打开商店'
+     navigator:
+--- a/Survival2/plugins/Citizens/saves.yml
++++ b/Survival2/plugins/Citizens/saves.yml
+@@ -2174,3 +2174,3 @@
+         commands:
+-        - command: cct vip
++        - command: cct store
+           hand: RIGHT
+@@ -2209,3 +2209,3 @@
+     traitnames: scoreboardtrait,spawned,owner,rotationtrait,commandtrait,skinlayers,skintrait,lookclose,equipment,type,inventory,hologramtrait,location
+-    name: '&6&l会员特权<br>&r&f&l右键查看与开通会员'
++    name: '&6&l点券商店<br>&r&f&l右键打开商店'
+     navigator:

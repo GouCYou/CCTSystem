@@ -40,9 +40,28 @@ final class PaperIdentityExpansion extends PlaceholderExpansion {
     public String onRequest(OfflinePlayer offlinePlayer, @NotNull String parameters) {
         String key=parameters.toLowerCase(java.util.Locale.ROOT);
         if(key.matches("guild_top_([1-9]|10)"))return CommunityMenus.leaderboard(Integer.parseInt(key.substring(10)));
+        var summary=offlinePlayer==null?null:CommunityMenus.summaries.get(offlinePlayer.getUniqueId());
         if(key.equals("temporary_points")||key.equals("temp_points"))return offlinePlayer==null?"0":CommunityMenus.temporary.getOrDefault(offlinePlayer.getUniqueId(),"0");
+        if(key.startsWith("stat_")&&offlinePlayer!=null){
+            String stat=key.substring(5),source=ProfileStats.source(stat);
+            if(source==null)return null;
+            String raw=me.clip.placeholderapi.PlaceholderAPI.setPlaceholders(offlinePlayer,"%"+source+"%");
+            return ProfileStats.decimal(raw,stat.equals("coins"));
+        }
         if (!(offlinePlayer instanceof Player player)) return "";
         return switch (parameters.toLowerCase(java.util.Locale.ROOT)) {
+            case "level" -> summary==null?"—":summary.level();
+            case "xp" -> summary==null?"—":summary.xp();
+            case "guild" -> summary==null?"—":summary.guild();
+            case "guild_level" -> summary==null?"—":summary.guildLevel();
+            case "status" -> summary==null?"—":summary.status();
+            case "party_size" -> summary==null?"—":summary.partySize();
+            case "chat_color" -> SurvivalChatStyle.chatColor(nicknames.anonymous(player) ? nicknames.displayRank(player)
+                : nicknames.memberRank(player.getUniqueId()), nicknames.prefixLegacy(player));
+            case "rank_display" -> publicRank(player);
+            case "membership_expiry" -> nicknames.anonymous(player) ? "—" : summary == null ? "…" : summary.membershipExpiry();
+            case "chat_profile" -> SurvivalChatStyle.chatProfile(nicknames.displayName(player), publicRank(player),
+                nicknames.anonymous(player) ? null : summary);
             case "name" -> nicknames.displayName(player);
             case "identity" -> nicknames.identityLegacy(player);
             case "identity_no_world" -> withoutWorldPrefix(
@@ -59,6 +78,10 @@ final class PaperIdentityExpansion extends PlaceholderExpansion {
             case "world_weather" -> WorldHudFormatting.formatWorldWeather(player.getWorld());
             default -> null;
         };
+    }
+
+    private String publicRank(Player player) {
+        return nicknames.publicRankLabel(player);
     }
 
     static String withoutWorldPrefix(String identity, String worldName, String serverId) {

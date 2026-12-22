@@ -1,5 +1,7 @@
 {
   "enabled": true,
+  "blockServerAddresses": true,
+  "allowedServerHosts": ["cctstudio.cn", "goucyou.github.io"],
   "replacement": "*",
   "reloadSeconds": 5,
   "ignoreSeparators": true,

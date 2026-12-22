@@ -70,6 +70,13 @@ final class PaperLuckPermsTitles {
         return legacyOrEmpty(rawPlayerTitle(player));
     }
 
+    String rankLabel(String rank) {
+        String group = RankGate.normalize(rank);
+        String prefix = prefixLegacy(group).strip();
+        if (!plain(prefix).isBlank()) return prefix;
+        return group.equals("default") ? "&7普通玩家" : RankGate.label(group);
+    }
+
     String prefixLegacy(String groupName) {
         Group group = luckPerms == null || groupName == null
             ? null : luckPerms.getGroupManager().getGroup(groupName);

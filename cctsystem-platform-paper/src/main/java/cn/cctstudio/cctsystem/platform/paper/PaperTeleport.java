@@ -39,13 +39,14 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 final class PaperTeleport implements Listener {
-    private static final Set<String> SERVER_IDS = Set.of("lobby", "survival", "creative");
+    private static final Set<String> SERVER_IDS = Set.of("lobby", "survival", "creative", "duel", "duels", "parkour");
     private static final Title.Times COUNTDOWN_TIMES =
         Title.Times.times(Duration.ZERO, Duration.ofMillis(1100), Duration.ZERO);
 
     private final JavaPlugin plugin;
     private final PaperNicknameService nicknames;
     private final PaperVanishService vanish;
+    private final PaperOfflineLocations offlineLocations;
     private final Path configFile;
     private final Path blocksFile;
     private final PaperNetworkTeleport network;
@@ -95,17 +96,19 @@ final class PaperTeleport implements Listener {
         return SERVER_IDS.contains(serverId.toLowerCase(Locale.ROOT));
     }
 
-    PaperTeleport(JavaPlugin plugin, PaperNicknameService nicknames, PaperVanishService vanish, boolean requestsEnabled)
+    PaperTeleport(JavaPlugin plugin, PaperNicknameService nicknames, PaperVanishService vanish,
+                  PaperOfflineLocations offlineLocations, boolean requestsEnabled)
         throws IOException, InvalidConfigurationException {
         this.plugin = plugin;
         this.nicknames = nicknames;
         this.vanish = vanish;
+        this.offlineLocations = offlineLocations;
         configFile = plugin.getDataFolder().toPath().resolve("teleport.yml");
         blocksFile = configFile.resolveSibling("teleport-blocks.yml");
         settings = PaperTeleportSettings.load(plugin, null);
         reload();
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
-        network = new PaperNetworkTeleport(plugin);
+        network = new PaperNetworkTeleport(plugin,this);
         new PaperTeleportCommands(plugin, this, requestsEnabled).register();
         task = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tick, 1, 1);
     }
@@ -140,13 +143,28 @@ final class PaperTeleport implements Listener {
         return settings.forceAliases;
     }
 
+    record RequestPlan(String targetName, boolean here, String errorKey) {}
+
+    static RequestPlan resolveRequestPair(String moverArg, String destinationArg,
+                                          boolean moverIsSelf, boolean destinationIsSelf) {
+        if (moverIsSelf && destinationIsSelf) return new RequestPlan(null, false, "self");
+        if (moverIsSelf) return new RequestPlan(destinationArg, false, null);
+        if (destinationIsSelf) return new RequestPlan(moverArg, true, null);
+        return new RequestPlan(null, false, "pair-requires-self");
+    }
+
     void execute(CommandSender sender, String action, String[] args) {
         switch (action) {
             case "tpreload" -> {
                 if (args.length != 0) send(sender, "reload-usage");
                 else send(sender, reload() ? "reloaded" : "reload-failed");
             }
-            case "tp", "tpforce" -> force(sender, args, action.equals("tp"));
+            case "tp" -> {
+                if (PaperTeleportCommands.canForce(sender)) force(sender, args, true);
+                else if (sender instanceof Player player) playerCommand(player, "tp", args);
+                else send(sender, "only-player");
+            }
+            case "tpforce" -> force(sender, args, false);
             default -> {
                 if (sender instanceof Player player) playerCommand(player, action, args);
                 else send(sender, "only-player");
@@ -156,13 +174,25 @@ final class PaperTeleport implements Listener {
 
     private void playerCommand(Player player, String action, String[] args) {
         switch (action) {
-            case "tpa", "tphere", "tpahere" -> {
+            case "tp", "tpa" -> {
+                if (args.length == 1) {
+                    request(player, args[0], false);
+                } else if (args.length == 2) {
+                    RequestPlan plan = resolveRequestPair(
+                        args[0], args[1], isSelf(player, args[0]), isSelf(player, args[1]));
+                    if (plan.errorKey() != null) send(player, plan.errorKey());
+                    else request(player, plan.targetName(), plan.here());
+                } else {
+                    send(player, action.equals("tp") ? "tp-request-usage" : "request-usage");
+                }
+            }
+            case "tphere", "tpahere" -> {
                 if (args.length != 1) {
-                    send(player, action.equals("tpa") ? "request-usage" : action + "-usage");
+                    send(player, action + "-usage");
                 } else if (directHere(action, PaperTeleportCommands.canForce(player))) {
                     force(player, new String[]{args[0], player.getName()}, false);
                 } else {
-                    request(player, args[0], !action.equals("tpa"));
+                    request(player, args[0], true);
                 }
             }
             case "tpaccept", "tpdeny" -> {
@@ -187,22 +217,32 @@ final class PaperTeleport implements Listener {
     List<String> suggest(CommandSender sender, String action, String[] args) {
         String input = args.length == 0 ? "" : args[args.length - 1].toLowerCase(Locale.ROOT);
         List<String> suggestions = switch (action) {
-            case "tpa", "tphere", "tpahere", "tpforce" -> {
-                int maximum = action.equals("tpforce") ? 2 : 1;
-                if (args.length > maximum) yield List.of();
-                yield plugin.getServer().getOnlinePlayers().stream()
-                    .filter(player -> sender != player && (!(sender instanceof Player viewer)
-                        || visible(viewer, player)))
-                    .map(nicknames::displayName).toList();
+            case "tp", "tpa", "tpforce" -> {
+                if (args.length > 2) yield List.of();
+                boolean direct = action.equals("tpforce")
+                    || action.equals("tp") && PaperTeleportCommands.canForce(sender);
+                if (args.length == 2 && !direct && sender instanceof Player self) {
+                    if (isSelf(self, args[0])) {
+                        yield visiblePlayers(sender, false);
+                    }
+                    yield List.of(nicknames.displayName(self));
+                }
+                yield visiblePlayers(sender, true);
+            }
+            case "tphere", "tpahere" -> {
+                if (args.length > 1) yield List.of();
+                yield visiblePlayers(sender, false);
             }
             case "tpaccept", "tpdeny" -> {
                 if (!(sender instanceof Player player) || args.length > 1) yield List.of();
                 yield pending.values().stream()
                     .filter(request -> !request.silent() && request.recipient().equals(player.getUniqueId())
                         && request.deadline() > now())
-                    .map(request -> online(request.sender()))
-                    .filter(candidate -> candidate != null && visible(player, candidate))
-                    .map(nicknames::displayName).toList();
+                    .map(request -> {
+                        if(remote.containsKey(request.id()))return remote.get(request.id());
+                        Player candidate=online(request.sender());
+                        return candidate!=null && visible(player,candidate)?nicknames.displayName(candidate):null;
+                    }).filter(java.util.Objects::nonNull).toList();
             }
             case "tpblock" -> {
                 if (!(sender instanceof Player player)) yield List.of();
@@ -226,11 +266,125 @@ final class PaperTeleport implements Listener {
         return admin && action.equals("tphere");
     }
 
+    private List<String> visiblePlayers(CommandSender sender, boolean includeSelf) {
+        List<String> online = plugin.getServer().getOnlinePlayers().stream()
+            .filter(player -> (includeSelf || sender != player)
+                && (!(sender instanceof Player viewer) || viewer == player || visible(viewer, player)))
+            .map(nicknames::displayName).toList();
+        if(directory==null)return online;
+        return java.util.stream.Stream.concat(online.stream(),directory.publicNames().values().stream()
+            .filter(name->includeSelf || !(sender instanceof Player p) || !isSelf(p,name))).distinct().toList();
+    }
+
+    private Component coloredId(Player player) {
+        return PaperTeleportSettings.unbold(
+            CommunityMenus.text(SocialChat.coloredId(nicknames.displayName(player), nicknames.prefixLegacy(player))));
+    }
+
+    private boolean isSelf(Player player, String name) {
+        return name.equalsIgnoreCase(player.getName())
+            || name.equalsIgnoreCase(nicknames.displayName(player))
+            || find(name) == player;
+    }
+
     private Warmup active(UUID id) {
         Warmup moving = warmups.get(id);
         if (moving != null) return moving;
         return warmups.values().stream().filter(w -> w.request.sender().equals(id)).findFirst().orElse(null);
     }
+
+    private PaperNetworkMentions directory;
+    void directory(PaperNetworkMentions value){ directory=value; }
+
+    private final Map<UUID,UUID> outgoing=new HashMap<>();
+    private final Map<UUID,String> remote=new HashMap<>();
+    private final Set<UUID> travelling=new java.util.HashSet<>();
+
+    private void notifyRequest(Player recipient,Request request){
+        recipient.sendMessage(settings.message(request.here()?"received-here":"received",Map.of("player",request.senderName())));
+        Component separator=settings.text("buttons.separator");
+        recipient.sendMessage(Component.empty().append(button("accept","tpaccept",request))
+            .append(separator).append(button("deny","tpdeny",request))
+            .append(separator).append(button("block","tpblock select",request)));
+        recipient.playSound(cn.cctstudio.cctsystem.bridge.NetworkMention.NOTIFICATION_SOUND,Sound.Emitter.self());
+    }
+
+    boolean eligible(Player player){
+        return player!=null && player.isOnline() && !player.isDead() && player.hasPermission(PaperTeleportCommands.USE)
+            && !vanish.isVanished(player.getUniqueId()) && !network.fighting(player);
+    }
+
+    private void askRemote(Player sender,String name,boolean here){
+        if(!eligible(sender)||name.length()>32){send(sender,"target-missing");return;}
+        UUID id=UUID.randomUUID(),uid=sender.getUniqueId();
+        outgoing.put(uid,id);
+        requestCooldowns.put(uid,now()+settings.requestCooldownMillis);
+        network.social(sender,"ask",id,name,Boolean.toString(here),Long.toString(settings.expiryMillis));
+        plugin.getServer().getScheduler().runTaskLater(plugin,()->{
+            if(outgoing.remove(uid,id))send(online(uid),"interrupted");
+        },settings.expiryMillis/50+20);
+    }
+
+    void receive(Player p,String type,UUID token,String[] data){
+        if(!p.isOnline())return;
+        UUID uid=p.getUniqueId();
+        switch(type){
+            case "TP_OFFER" -> {
+                UUID from=UUID.fromString(data[0]);
+                if(blocks==null || !eligible(p) || pending.containsKey(from)){
+                    network.social(p,network.fighting(p)?"duel":"missing",token);
+                    return;
+                }
+                var block=blocks.get(uid,from,System.currentTimeMillis());
+                if(block!=null && block.mode()==PaperTeleportBlocks.Mode.DENY){
+                    network.social(p,"deny",token);return;
+                }
+                Request request=new Request(token,from,uid,Component.text(data[1]),coloredId(p),
+                    now()+Long.parseLong(data[3]),Boolean.parseBoolean(data[2]),block!=null);
+                remote.put(token,data[1]);
+                pending.put(from,request);
+                network.social(p,"shown",token);
+                if(!request.silent())notifyRequest(p,request);
+            }
+            case "TP_SENT" -> {
+                if(token.equals(outgoing.get(uid)))p.sendMessage(settings.message(
+                    Boolean.parseBoolean(data[1])?"sent-here":"sent",Map.of("player",Component.text(data[0]),
+                    "seconds",Component.text(seconds(settings.expiryMillis)))));
+            }
+            case "TP_END" -> {
+                pending.values().removeIf(r->r.id().equals(token));
+                remote.remove(token);
+                if ("moved".equals(data[0])) {
+                    outgoing.remove(uid, token);
+                    send(p, "moved-recipient");
+                    return;
+                }
+                Warmup w=warmups.get(uid);
+                if(w!=null && w.request.id().equals(token) && travelling.remove(token)){
+                    finish(w);send(p,"interrupted");
+                }
+                if(outgoing.remove(uid,token))p.sendMessage(Component.text(switch(data[0]){
+                    case "duel" -> "对方正在决斗中，暂时无法传送.";
+                    case "accepted" -> "对方已同意跨服传送请求.";
+                    case "deny" -> "对方已拒绝跨服传送请求.";
+                    case "expired" -> "跨服传送请求已过期.";
+                    default -> "玩家不在线或当前无法接收跨服请求.";
+                }));
+            }
+            case "TP_WARM" -> {
+                if(!eligible(p)||active(uid)!=null || successCooldowns.getOrDefault(uid,0L)>now()){
+                    network.social(p,"cancel",token);send(p,"busy");return;
+                }
+                Request r=new Request(token,uid,UUID.fromString(data[0]),coloredId(p),Component.text(data[1]),now()+30000,false);
+                travelling.add(token);
+                Warmup w=new Warmup(r,p.getLocation(),settings.cancelOnMove,now()+settings.warmupMillis);
+                warmups.put(uid,w);
+                advance(w,now());
+            }
+        }
+    }
+
+    void arrived(Player p){successCooldowns.put(p.getUniqueId(),now()+settings.successCooldownMillis);}
 
     private void request(Player sender, String name, boolean here) {
         UUID id = sender.getUniqueId();
@@ -240,7 +394,7 @@ final class PaperTeleport implements Listener {
             send(sender, "unavailable");
         } else if (active(id) != null) {
             send(sender, "warming-up");
-        } else if (pending.containsKey(id)) {
+        } else if (outgoing.containsKey(id) || pending.containsKey(id)) {
             send(sender, "pending");
         } else if (successCooldowns.getOrDefault(id, now) > now) {
             sendSeconds(sender, "success-cooldown", successCooldowns.get(id) - now);
@@ -250,28 +404,26 @@ final class PaperTeleport implements Listener {
             Player recipient = find(name);
             if (recipient == sender) {
                 send(sender, "self");
+            } else if (network.fighting(sender) || recipient!=null && network.fighting(recipient)) {
+                sender.sendMessage(Component.text("决斗进行中，暂时无法传送."));
+            } else if (recipient==null) {
+                askRemote(sender,name,here);
             } else if (!available(sender, recipient)) {
                 send(sender, "target-missing");
             } else {
                 PaperTeleportBlocks.Block block = blocks.get(recipient.getUniqueId(), id, System.currentTimeMillis());
                 if (block != null && block.mode() == PaperTeleportBlocks.Mode.DENY) {
                     requestCooldowns.put(id, now + settings.requestCooldownMillis);
-                    send(sender, "auto-denied", nicknames.identity(recipient));
+                    send(sender, "auto-denied", coloredId(recipient));
                 } else {
                     boolean silent = block != null && block.mode() == PaperTeleportBlocks.Mode.SILENT;
                     Request request = new Request(UUID.randomUUID(), id, recipient.getUniqueId(),
-                        nicknames.identity(sender), nicknames.identity(recipient), now + settings.expiryMillis, here, silent);
+                        coloredId(sender), coloredId(recipient), now + settings.expiryMillis, here, silent);
                     pending.put(id, request);
                     requestCooldowns.put(id, now + settings.requestCooldownMillis);
                     sender.sendMessage(settings.message(here ? "sent-here" : "sent", Map.of("player", request.recipientName(),
                         "seconds", Component.text(seconds(settings.expiryMillis)))));
-                    if (!silent) {
-                        recipient.sendMessage(settings.message(here ? "received-here" : "received", Map.of("player", request.senderName())));
-                        Component separator = settings.text("buttons.separator");
-                        recipient.sendMessage(Component.empty().append(button("accept", "tpaccept", request))
-                            .append(separator).append(button("deny", "tpdeny", request))
-                            .append(separator).append(button("block", "tpblock select", request)));
-                    }
+                    if (!silent) notifyRequest(recipient,request);
                 }
             }
         }
@@ -287,6 +439,13 @@ final class PaperTeleport implements Listener {
     private void respond(Player recipient, boolean accept, String choice) {
         Request request = incoming(recipient, choice);
         if (request == null || !pending.remove(request.sender(), request)) return;
+        if(remote.remove(request.id())!=null){
+            boolean allowed=eligible(recipient) && active(recipient.getUniqueId())==null;
+            network.social(recipient,!allowed?"missing":accept?"accept":"deny",request.id());
+            if(!allowed)send(recipient,"busy");
+            else send(recipient,accept?"accepted":"denied",request.senderName());
+            return;
+        }
         Player sender = online(request.sender());
         if (!available(sender, recipient)) {
             notifyInterrupted(request);
@@ -320,7 +479,7 @@ final class PaperTeleport implements Listener {
         for (Request candidate : pending.values()) {
             if (candidate.silent() || !candidate.recipient().equals(owner)) continue;
             if (token && choice.equals("@" + candidate.id())) return candidate;
-            if (choice == null || selected != null && candidate.sender().equals(selected.getUniqueId())) {
+            if (choice == null || choice.equalsIgnoreCase(remote.get(candidate.id())) || selected != null && candidate.sender().equals(selected.getUniqueId())) {
                 match = candidate;
             }
         }
@@ -331,6 +490,8 @@ final class PaperTeleport implements Listener {
     private void cancel(Player sender) {
         UUID id = sender.getUniqueId();
         expire(now());
+        UUID remoteId=outgoing.remove(id);
+        if(remoteId!=null){network.social(sender,"cancel",remoteId);send(sender,"cancelled");return;}
         Warmup warmup = active(id);
         Request request;
         if (warmup != null && !warmup.completing) {
@@ -366,7 +527,9 @@ final class PaperTeleport implements Listener {
     private void expire(long now) {
         pending.values().removeIf(request -> {
             if (request.deadline() > now) return false;
-            send(online(request.sender()), "expired-sender", request.recipientName());
+            if(remote.remove(request.id())!=null){
+                network.social(online(request.recipient()),"expired",request.id());
+            }else send(online(request.sender()), "expired-sender", request.recipientName());
             if (!request.silent()) {
                 send(online(request.recipient()), "expired-recipient", request.senderName());
             }
@@ -379,7 +542,8 @@ final class PaperTeleport implements Listener {
         if (warmups.get(request.mover()) != warmup) return;
         Player mover = online(request.mover());
         Player destination = online(request.destination());
-        if (!available(mover, destination)) {
+        boolean cross=travelling.contains(request.id());
+        if (cross ? !eligible(mover) : !available(mover, destination)) {
             finish(warmup);
             notifyInterrupted(request);
         } else if (warmup.cancelOnMove && moved(warmup.start, mover.getLocation())) {
@@ -389,9 +553,14 @@ final class PaperTeleport implements Listener {
             if (remaining != warmup.displayedSeconds) countdown(mover, warmup, remaining);
         } else {
             warmup.completing = true;
+            if(cross){
+                finish(warmup);
+                network.social(mover,"go",request.id());
+                return;
+            }
             boolean success = false;
             try {
-                success = mover.teleport(destination.getLocation(), PlayerTeleportEvent.TeleportCause.COMMAND);
+                success = network.consentTeleport(mover,destination);
             } catch (RuntimeException failure) {
                 plugin.getLogger().log(java.util.logging.Level.WARNING, "Could not complete player teleport", failure);
             } finally {
@@ -432,8 +601,16 @@ final class PaperTeleport implements Listener {
     }
 
     private void finish(Warmup warmup) {
+        finish(warmup, false);
+    }
+
+    private void finish(Warmup warmup, boolean moved) {
         warmups.remove(warmup.request.mover(), warmup);
         Player sender = online(warmup.request.mover());
+        if (travelling.remove(warmup.request.id()) && !warmup.completing) {
+            if (moved) network.social(sender, "cancel", warmup.request.id(), "moved");
+            else network.social(sender, "cancel", warmup.request.id());
+        }
         if (sender != null && warmup.displayedSeconds > 0) sender.clearTitle();
     }
 
@@ -460,14 +637,19 @@ final class PaperTeleport implements Listener {
     }
 
     private void cancelMovement(Warmup warmup) {
-        finish(warmup);
+        boolean crossServer = travelling.contains(warmup.request.id());
+        finish(warmup, true);
         send(online(warmup.request.mover()), "moved");
-        send(online(warmup.request.destination()), "moved-recipient");
+        if (!crossServer) send(online(warmup.request.destination()), "moved-recipient");
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
-        interrupt(event.getPlayer().getUniqueId());
+        Player player = event.getPlayer();
+        if (offlineLocations != null) {
+            offlineLocations.save(player.getUniqueId(), player.getName(), player.getLocation());
+        }
+        interrupt(player.getUniqueId());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -476,8 +658,11 @@ final class PaperTeleport implements Listener {
     }
 
     private void interrupt(UUID id) {
+        UUID token=outgoing.remove(id);
+        if(token!=null)network.social(online(id),"cancel",token);
         pending.values().removeIf(request -> {
             if (!involves(request, id)) return false;
+            if(remote.remove(request.id())!=null)network.social(online(request.recipient()),"cancel",request.id());
             UUID otherId = other(request, id);
             if (!request.silent() || otherId.equals(request.sender())) {
                 send(online(otherId), "interrupted");
@@ -516,6 +701,7 @@ final class PaperTeleport implements Listener {
     private boolean available(Player sender, Player recipient) {
         return sender != null && recipient != null && !sender.isDead() && !recipient.isDead()
             && sender.hasPermission(PaperTeleportCommands.USE) && recipient.hasPermission(PaperTeleportCommands.USE)
+            && !network.fighting(sender) && !network.fighting(recipient)
             && visible(sender, recipient) && visible(recipient, sender);
     }
 
@@ -542,6 +728,36 @@ final class PaperTeleport implements Listener {
                 name -> !name.isBlank() && name.length() <= 32)) {
                 network.request(carrier, args.length == 1 ? "" : player == null ? args[0] : player.getName(),
                     target == null ? args[args.length - 1] : target.getName());
+            } else if (player != null && args.length == 2 && offlineLocations != null) {
+                Player mover = player;
+                offlineLocations.find(args[1]).whenComplete((found, failure) ->
+                    plugin.getServer().getScheduler().runTask(plugin, () -> {
+                        if (failure != null || found.isEmpty()) {
+                            send(administrator, "force-target-missing");
+                            return;
+                        }
+                        PaperOfflineLocations.LastLocation loc = found.get();
+                        if (!mover.isOnline()) {
+                            send(administrator, "force-target-missing");
+                            return;
+                        }
+                        if (!offlineLocations.isLocal(loc.serverId())) {
+                            send(administrator, "force-target-missing");
+                            return;
+                        }
+                        if (!network.teleportOfflineLocal(mover, loc)) {
+                            send(administrator, "failed");
+                            return;
+                        }
+                        administrator.sendMessage(settings.message("force-success-offline", Map.of(
+                            "player", coloredId(mover),
+                            "target", PaperTeleportSettings.unbold(Component.text(loc.name(), net.kyori.adventure.text.format.NamedTextColor.GRAY)),
+                            "server", Component.text(serverDisplayName(loc.serverId())),
+                            "world", Component.text(loc.world()),
+                            "x", Component.text((int) Math.floor(loc.x())),
+                            "y", Component.text((int) Math.floor(loc.y())),
+                            "z", Component.text((int) Math.floor(loc.z())))));
+                    }));
             } else {
                 send(administrator, "force-target-missing");
             }
@@ -551,7 +767,7 @@ final class PaperTeleport implements Listener {
             send(administrator, "failed");
         } else {
             administrator.sendMessage(settings.message("force-success", Map.of(
-                "player", nicknames.identity(player), "target", nicknames.identity(target))));
+                "player", coloredId(player), "target", coloredId(target))));
         }
     }
 
@@ -591,7 +807,7 @@ final class PaperTeleport implements Listener {
                 Component mode = settings.message(block.mode() == PaperTeleportBlocks.Mode.SILENT
                     ? "block-mode-silent" : "block-mode-deny");
                 Component line = settings.message("block-entry", Map.of(
-                    "player", Component.text(block.name()),
+                    "player", PaperTeleportSettings.unbold(Component.text(block.name())),
                     "mode", mode,
                     "duration", duration,
                     "minutes", block.permanent() ? duration : Component.text(remainingMinutes)));
@@ -620,7 +836,7 @@ final class PaperTeleport implements Listener {
         if (selected == null) {
             send(player, "block-not-found");
         } else if (saveBlock(player, selected, null)) {
-            send(player, "block-removed", Component.text(entries.get(selected).name()));
+            send(player, "block-removed", PaperTeleportSettings.unbold(Component.text(entries.get(selected).name())));
         }
     }
 
@@ -663,7 +879,8 @@ final class PaperTeleport implements Listener {
         Request request = incoming(player, "@" + menu.request.id());
         if (request == null) return;
         Player sender = online(request.sender());
-        if (!available(sender, player)) {
+        String remoteName=remote.get(request.id());
+        if (remoteName==null && !available(sender, player)) {
             pending.remove(request.sender(), request);
             notifyInterrupted(request);
             return;
@@ -672,14 +889,15 @@ final class PaperTeleport implements Listener {
             ? PaperTeleportBlocks.PERMANENT
             : System.currentTimeMillis() + option.minutes() * 60_000L;
         if (!saveBlock(player, request.sender(), new PaperTeleportBlocks.Block(
-            nicknames.displayName(sender), expiresAt, option.mode()))) {
+            remoteName!=null?remoteName:nicknames.displayName(sender), expiresAt, option.mode()))) {
             return;
         }
         if (option.mode() == PaperTeleportBlocks.Mode.SILENT) {
             pending.replace(request.sender(), request, request.silenced());
         } else {
             pending.remove(request.sender(), request);
-            send(sender, "denied-sender", request.recipientName());
+            if(remote.remove(request.id())!=null)network.social(player,"deny",request.id());
+            else send(sender, "denied-sender", request.recipientName());
         }
         String key = option.mode() == PaperTeleportBlocks.Mode.SILENT
             ? (option.permanent() ? "block-silent-permanent-confirmed" : "block-silent-confirmed")
@@ -743,6 +961,19 @@ final class PaperTeleport implements Listener {
 
     private void sendSeconds(CommandSender sender, String message, long millis) {
         sender.sendMessage(settings.message(message, Map.of("seconds", Component.text(seconds(millis)))));
+    }
+
+    private static String serverDisplayName(String serverId) {
+        if (serverId == null) return "";
+        return switch (serverId.toLowerCase(Locale.ROOT)) {
+            case "lobby" -> "大厅";
+            case "survival" -> "生存服";
+            case "creative" -> "创造服";
+            case "duel", "duels" -> "决斗服";
+            case "parkour" -> "跑酷服";
+            case "overhonor" -> "守望荣耀";
+            default -> serverId;
+        };
     }
 
     private static long now() {

@@ -28,7 +28,7 @@ final class PaperNetworkMentions implements Listener, PluginMessageListener {
     private final PaperNicknameService nicknames;
     private final PaperVanishService vanish;
     private final PaperChatMention mentions;
-    private volatile Directory directory = new Directory(Map.of(), 0);
+    private volatile Directory directory = Directory.EMPTY;
 
     PaperNetworkMentions(JavaPlugin plugin, PaperNicknameService nicknames,
                          PaperVanishService vanish, PaperChatMention mentions) {
@@ -42,9 +42,17 @@ final class PaperNetworkMentions implements Listener, PluginMessageListener {
     }
 
     Map<String, String> publicNames() {
+        return snapshot().names();
+    }
+
+    Directory snapshot() {
         Directory current = directory;
         return System.nanoTime() - current.receivedAt() < TimeUnit.SECONDS.toNanos(5)
-            ? current.names() : Map.of();
+            ? current : Directory.EMPTY;
+    }
+
+    MentionColorPreset senderPreset(Player sender) {
+        return mentions.presetOf(sender.getUniqueId());
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -113,17 +121,36 @@ final class PaperNetworkMentions implements Listener, PluginMessageListener {
     public void onPluginMessageReceived(String channel, Player carrier, byte[] payload) {
         try (var input = new DataInputStream(new ByteArrayInputStream(payload))) {
             if (!"MENTION_DIRECTORY".equals(input.readUTF())) return;
-            int count = input.readUnsignedShort();
-            Map<String, String> names = new LinkedHashMap<>();
-            for (int i = 0; i < count; i++) {
-                String name = input.readUTF();
-                if (NetworkMention.NAME.matcher(name).matches()) names.put(name.toLowerCase(Locale.ROOT), name);
-            }
-            directory = new Directory(Map.copyOf(names), System.nanoTime());
+            directory = readDirectory(input);
         } catch (IOException exception) {
             plugin.getLogger().warning("Invalid shout mention message: " + exception.getMessage());
         }
     }
 
-    private record Directory(Map<String, String> names, long receivedAt) {}
+    record Directory(Map<String, String> names, Map<String, MentionColorPreset> colors, long receivedAt) {
+        static final Directory EMPTY = new Directory(Map.of(), Map.of(), 0);
+    }
+
+    static Directory readDirectory(DataInputStream input) throws IOException {
+        int count = input.readUnsignedShort();
+        var entries = new java.util.ArrayList<String>();
+        for (int i = 0; i < count; i++) entries.add(input.readUTF());
+        boolean colored = input.available() == count * 8;
+        Map<String, String> names = new LinkedHashMap<>();
+        Map<String, MentionColorPreset> colors = new LinkedHashMap<>();
+        for (String name : entries) {
+            int start = colored ? input.readInt() : NetworkMention.DEFAULT_START_RGB;
+            int end = colored ? input.readInt() : NetworkMention.DEFAULT_END_RGB;
+            if (!NetworkMention.NAME.matcher(name).matches()) continue;
+            String key = name.toLowerCase(Locale.ROOT);
+            names.put(key, name);
+            for (var preset : MentionColorPreset.values()) {
+                if (preset.startRgb() == start && preset.endRgb() == end) {
+                    colors.put(key, preset);
+                    break;
+                }
+            }
+        }
+        return new Directory(Map.copyOf(names), Map.copyOf(colors), System.nanoTime());
+    }
 }

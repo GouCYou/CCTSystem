@@ -50,6 +50,29 @@ public final class ReloadingChatFilter {
         return snapshot.filter(input);
     }
 
+    public List<String> filterSign(List<String> lines) {
+        reloadIfDue();
+        var rules = snapshot;
+        String joined = String.join("", lines);
+        boolean[] mask = new boolean[joined.length()];
+        if (!rules.settings.enabled() || !rules.settings.blockServerAddresses()
+            || !ServerAddressFilter.mask(joined, rules.settings.allowedServerHosts(), mask)) {
+            return lines.stream().map(rules::filter).toList();
+        }
+        var result = new ArrayList<String>();
+        int offset = 0;
+        for (String line : lines) {
+            var clean = new StringBuilder();
+            for (int i = 0; i < line.length(); i++) {
+                if (mask[offset+i]) clean.append(rules.settings.replacement());
+                else clean.append(line.charAt(i));
+            }
+            result.add(rules.filter(clean.toString()));
+            offset += line.length();
+        }
+        return result;
+    }
+
     public String filterCommand(String commandLine) {
         return analyzeCommand(commandLine).filtered();
     }
@@ -239,7 +262,7 @@ public final class ReloadingChatFilter {
 
         static Snapshot disabled() {
             ChatFilterSettings settings = new ChatFilterSettings(
-                false, "*", 5, true, true, List.of(), List.of(), Map.of()
+                false, "*", 5, true, true, List.of(), List.of(), Map.of(), false, List.of()
             );
             return new Snapshot(settings, Matcher.empty(), Matcher.empty(), 0);
         }
@@ -262,19 +285,21 @@ public final class ReloadingChatFilter {
         String filter(String input) { return analyze(input).filtered(); }
 
         Result analyze(String input) {
-            if (input == null || input.isEmpty() || !settings.enabled() || blocked.empty) return new Result(input, List.of());
+            if (input == null || input.isEmpty() || !settings.enabled()) return new Result(input, List.of());
             Normalized normalized = normalize(
                 input, settings.ignoreSeparators(), settings.normalizeLeetspeak(), true
             );
-            if (normalized.value().isEmpty()) return new Result(input, List.of());
+
             List<Span> allowedSpans = allowed.find(normalized.value());
             List<Span> blockedSpans = blocked.find(normalized.value()).stream()
                 .filter(span -> allowedSpans.stream().noneMatch(allowed ->
                     allowed.contains(span.start(), span.end())
                 ))
                 .toList();
-            if (blockedSpans.isEmpty()) return new Result(input, List.of());
             boolean[] masked = new boolean[input.length()];
+            boolean address = settings.blockServerAddresses()
+                && ServerAddressFilter.mask(input, settings.allowedServerHosts(), masked);
+            if (blockedSpans.isEmpty() && !address) return new Result(input, List.of());
             for (Span span : blockedSpans) {
                 int start = normalized.originalStarts()[span.start()];
                 int end = normalized.originalEnds()[span.end() - 1];
@@ -288,7 +313,10 @@ public final class ReloadingChatFilter {
                 else output.appendCodePoint(codePoint);
                 offset += width;
             }
-            return new Result(output.toString(), blockedSpans.stream().map(Span::term).distinct().toList());
+            var matches = new java.util.LinkedHashSet<String>();
+            blockedSpans.forEach(span -> matches.add(span.term()));
+            if (address) matches.add("服务器地址");
+            return new Result(output.toString(), List.copyOf(matches));
         }
     }
 

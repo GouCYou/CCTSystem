@@ -23,6 +23,34 @@ public final class NetworkMention {
 
     private NetworkMention() {}
 
+    // Only trusted senders can produce a section marker in a channel payload.
+    private static final Pattern COLOR = Pattern.compile("(?i)&(#[0-9a-f]{6}|[0-9a-fr])");
+    private static final Pattern ENCODED = Pattern.compile("(?i)§(#[0-9a-f]{6}|[0-9a-fr])");
+
+    public static String encodeColors(String input, boolean allowed) {
+        String clean = input.replace('§', '&');
+        return allowed ? COLOR.matcher(clean).replaceAll("§$1") : clean;
+    }
+
+    public static Component coloredBody(String input, java.util.function.Function<String, Component> render) {
+        var matcher = ENCODED.matcher(input);
+        if (!matcher.find()) return render.apply(input);
+        var out = Component.text();
+        int cursor = 0;
+        TextColor color = null;
+        do {
+            if (matcher.start() > cursor) out.append(render.apply(input.substring(cursor, matcher.start())).color(color));
+            String code = matcher.group(1).toLowerCase(java.util.Locale.ROOT);
+            color = code.equals("r") ? null : code.startsWith("#") ? TextColor.fromHexString(code)
+                : NamedTextColor.NAMES.value(java.util.List.of("black","dark_blue","dark_green","dark_aqua",
+                    "dark_red","dark_purple","gold","gray","dark_gray","blue","green","aqua","red",
+                    "light_purple","yellow","white").get(Character.digit(code.charAt(0),16)));
+            cursor = matcher.end();
+        } while (matcher.find());
+        if (cursor < input.length()) out.append(render.apply(input.substring(cursor)).color(color));
+        return out.build();
+    }
+
     public static boolean isAllMention(String token) {
         return ALL_TOKEN_TEXT.equals(token);
     }

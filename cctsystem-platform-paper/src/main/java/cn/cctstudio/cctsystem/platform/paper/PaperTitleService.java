@@ -20,11 +20,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.luckperms.api.LuckPerms;
 import net.luckperms.api.model.user.User;
@@ -41,6 +43,7 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -48,6 +51,20 @@ import org.bukkit.plugin.java.JavaPlugin;
 /** Stores display-only titles without changing a player's LuckPerms inheritance or permissions. */
 final class PaperTitleService implements Listener, AutoCloseable {
     static final int MANAGED_PREFIX_PRIORITY = 10_000;
+    private static final int MENU_SIZE = 54;
+    private static final int HUB_PREVIEW_SLOT = 22;
+    private static final int HUB_PREFIX_SLOT = 29;
+    private static final int HUB_SUFFIX_SLOT = 33;
+    private static final int HUB_BACK_SLOT = 48;
+    private static final int HUB_CLOSE_SLOT = 49;
+    private static final int HUB_STORE_SLOT = 50;
+    private static final int LIB_PREV_SLOT = 9;
+    private static final int LIB_NEXT_SLOT = 17;
+    private static final int LIB_BACK_SLOT = 46;
+    private static final int LIB_SWITCH_SLOT = 48;
+    private static final int LIB_PREVIEW_SLOT = 49;
+    private static final int LIB_STORE_SLOT = 50;
+    private static final int LIB_CLOSE_SLOT = 52;
     private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacyAmpersand();
     private static final Map<String, Integer> WEIGHTS = weights();
     private static final List<String> BUILT_INS = List.of(
@@ -65,6 +82,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
     private final PaperTabIntegration tab;
     private PaperNicknameService nicknames;
     private final Map<UUID, TitleState> states = new ConcurrentHashMap<>();
+    private final Set<UUID> saving = ConcurrentHashMap.newKeySet();
     private volatile int expiryTask = -1;
 
     PaperTitleService(
@@ -122,7 +140,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
             return true;
         }
         if (arguments.length == 1) {
-            openLibrary(player, type);
+            openLibrary(player, type, 0);
             return true;
         }
         String wanted = normalizeKey(arguments[1]);
@@ -140,7 +158,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
             player.sendMessage(messages.component(type == AffixType.PREFIX ? "commands.no-permission" : "titles.not-available"));
             return true;
         }
-        select(player, choice.orElseThrow());
+        select(player, choice.orElseThrow(), null);
         return true;
     }
 
@@ -166,78 +184,201 @@ final class PaperTitleService implements Listener, AutoCloseable {
         }
         AffixHubHolder holder = new AffixHubHolder();
         holder.inventory = plugin.getServer().createInventory(
-            holder, 27, messages.component("titles.hub-title")
+            holder, MENU_SIZE, messages.component("titles.hub-title").decoration(TextDecoration.ITALIC, false)
         );
-        holder.inventory.setItem(11, simpleItem(
-            Material.NAME_TAG, messages.component("titles.prefix-library"),
-            messages.components("titles.prefix-library-lore")
+        SocialNav.draw(holder.inventory, player, 0, holder.routes::put);
+
+        long personalPrefixes = activePersonalCount(state, AffixType.PREFIX);
+        long personalSuffixes = activePersonalCount(state, AffixType.SUFFIX);
+        boolean prefixOpenable = canOpenPrefix(player, state);
+        List<TitleChoice> prefixChoices = choices(player, state, AffixType.PREFIX);
+        List<TitleChoice> suffixChoices = choices(player, state, AffixType.SUFFIX);
+
+        holder.inventory.setItem(HUB_PREVIEW_SLOT, previewHead(player, personalPrefixes, personalSuffixes));
+
+        List<Component> prefixLore = new ArrayList<>(messages.components("titles.prefix-library-lore"));
+        prefixLore.add(Component.empty());
+        prefixLore.add(CommunityMenus.text("&7当前前缀： " + TitleMenuSupport.displayOrFallback(titles.prefixLegacy(player), "&7无前缀")));
+        if (prefixOpenable) {
+            prefixLore.add(CommunityMenus.text("&7可选数量： &f" + prefixChoices.size() + " 个"));
+            prefixLore.add(Component.empty());
+            prefixLore.add(CommunityMenus.text("&e点击进入前缀库！"));
+        } else {
+            prefixLore.add(CommunityMenus.text("&7专属前缀： &f0 个"));
+            prefixLore.add(CommunityMenus.text("&7可前往点券商店选购专属前缀"));
+            prefixLore.add(Component.empty());
+            prefixLore.add(CommunityMenus.text("&c暂未拥有可佩戴的前缀"));
+        }
+        holder.inventory.setItem(HUB_PREFIX_SLOT, simpleItem(
+            Material.NAME_TAG, messages.component("titles.prefix-library"), prefixLore
         ));
-        holder.inventory.setItem(15, simpleItem(
-            Material.NAME_TAG, messages.component("titles.suffix-library"),
-            messages.components("titles.suffix-library-lore")
+
+        List<Component> suffixLore = new ArrayList<>(messages.components("titles.suffix-library-lore"));
+        suffixLore.add(Component.empty());
+        suffixLore.add(CommunityMenus.text("&7当前后缀： " + TitleMenuSupport.displayOrFallback(titles.suffixLegacy(player), "&7无后缀")));
+        suffixLore.add(CommunityMenus.text("&7可选数量： &f" + suffixChoices.size() + " 个"));
+        suffixLore.add(Component.empty());
+        suffixLore.add(CommunityMenus.text("&e点击进入后缀库！"));
+        holder.inventory.setItem(HUB_SUFFIX_SLOT, simpleItem(
+            Material.NAME_TAG, messages.component("titles.suffix-library"), suffixLore
         ));
+
+        holder.inventory.setItem(HUB_BACK_SLOT, SocialNav.item(Material.ARROW, "返回个人档案", "返回个人档案界面", "", "&e点击返回！"));
+        holder.inventory.setItem(HUB_CLOSE_SLOT, SocialNav.item(Material.BARRIER, "&c关闭", "关闭当前菜单"));
+        holder.inventory.setItem(HUB_STORE_SLOT, SocialNav.item(Material.CHEST, "&6点券商店", "选购更多专属前缀与后缀", "", "&e点击打开！"));
         player.openInventory(holder.inventory);
     }
 
-    private void openLibrary(Player player, AffixType type) {
+    private void openLibrary(Player player, AffixType type, int requestedPage) {
         TitleState state = states.get(player.getUniqueId());
         if (state == null) {
             player.sendMessage(messages.component("titles.loading"));
             return;
         }
-        if (type == AffixType.PREFIX && !isStaff(player)
-            && state.personal(type).stream().noneMatch(t -> !t.expired())) {
-            player.sendMessage(messages.component("commands.no-permission"));
+        if (type == AffixType.PREFIX && !canOpenPrefix(player, state)) {
+            player.sendMessage(CommunityMenus.text("&c你暂未拥有可佩戴的前缀，可前往点券商店选购专属前缀。"));
             return;
         }
         List<TitleChoice> choices = choices(player, state, type);
-        TitleHolder holder = new TitleHolder(choices, state.selection(type), type);
-        holder.inventory = plugin.getServer().createInventory(
-            holder, 54, messages.component(type == AffixType.PREFIX
-                ? "titles.prefix-menu-title" : "titles.suffix-menu-title")
+        int totalPages = TitleMenuSupport.totalPages(choices.size());
+        int page = TitleMenuSupport.clampPage(requestedPage, totalPages);
+        String activeKey = TitleMenuSupport.effectiveSelectionKey(
+            type == AffixType.SUFFIX,
+            state.selection(type),
+            isStaff(player),
+            normalizeGroup(titles.primaryGroup(player)),
+            choices,
+            TitleChoice::key,
+            choice -> isLocked(player, state, type, choice)
         );
-        for (int index = 0; index < Math.min(choices.size(), 36); index++) {
+        TitleHolder holder = new TitleHolder(choices, activeKey, type, page, page + 1 < totalPages);
+        holder.inventory = plugin.getServer().createInventory(
+            holder, MENU_SIZE, messages.component(type == AffixType.PREFIX
+                ? "titles.prefix-menu-title" : "titles.suffix-menu-title").decoration(TextDecoration.ITALIC, false)
+        );
+        SocialNav.draw(holder.inventory, player, 0, holder.routes::put);
+        if (page > 0) {
+            holder.inventory.setItem(LIB_PREV_SLOT, SocialNav.item(
+                Material.ARROW, "上一页", "第 " + page + " / " + totalPages + " 页"
+            ));
+        }
+        if (page + 1 < totalPages) {
+            holder.inventory.setItem(LIB_NEXT_SLOT, SocialNav.item(
+                Material.ARROW, "下一页", "第 " + (page + 2) + " / " + totalPages + " 页"
+            ));
+        }
+
+        int start = page * TitleMenuSupport.LIBRARY_PAGE_SIZE;
+        int end = Math.min(choices.size(), start + TitleMenuSupport.LIBRARY_PAGE_SIZE);
+        for (int index = start; index < end; index++) {
             TitleChoice choice = choices.get(index);
-            int slot = 9 + index;
-            ItemStack item = new ItemStack(choice.personal() ? Material.PAPER : material(choice.key()));
+            int slot = 18 + (index - start);
+            boolean locked = isLocked(player, state, type, choice);
+            boolean selected = !locked && choice.key().equals(activeKey);
+            ItemStack item = new ItemStack(choiceIcon(choice));
             ItemMeta meta = item.getItemMeta();
             String itemName = plain(choice.value()).isBlank()
                 ? choice.displayName() : choice.value();
-            meta.displayName(LEGACY.deserialize(itemName)
-                .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false));
+            meta.displayName(LEGACY.deserialize(itemName).decoration(TextDecoration.ITALIC, false));
             List<Component> lore = new ArrayList<>();
+            String previewPrefix = type == AffixType.PREFIX
+                ? ("builtin:auto".equals(choice.key()) ? titles.prefixLegacy(titles.primaryGroup(player)) : choice.value())
+                : titles.prefixLegacy(player);
+            String previewSuffix = type == AffixType.SUFFIX ? choice.value() : titles.suffixLegacy(player);
             lore.add(messages.component("titles.preview", Map.of(
-                "identity", type == AffixType.PREFIX
-                    ? identity(choice.value(), player.getName(), titles.suffixLegacy(player))
-                    : identity(titles.prefixLegacy(player), player.getName(), choice.value())
+                "identity", identity(previewPrefix, player.getName(), previewSuffix)
             )));
             if (choice.personal()) {
                 lore.add(messages.component("titles.personal"));
                 lore.add(messages.component("titles.expiry", Map.of(
-                    "expiry", choice.expiresAt() == null ? messages.raw("titles.permanent")
-                        : choice.expiresAt().toString()
+                    "expiry", TitleMenuSupport.formatExpiry(choice.expiresAt(), messages.raw("titles.permanent"))
                 )));
+                state.personal(type).stream()
+                    .filter(t -> choice.key().equals("personal:" + t.id()))
+                    .filter(t -> !RankGate.allows("default", t.requiredRank()))
+                    .findFirst()
+                    .ifPresent(t -> lore.add(CommunityMenus.text("&7需要 " + RankGate.label(t.requiredRank()) + " &7！")));
             }
-            if(choice.personal()){
-                state.personal(type).stream().filter(t->choice.key().equals("personal:"+t.id()))
-                    .filter(t->!RankGate.allows("default",t.requiredRank())).findFirst()
-                    .ifPresent(t->lore.add(CommunityMenus.text("&7需要 "+RankGate.label(t.requiredRank())+" &7！")));
+            lore.add(Component.empty());
+            lore.add(locked
+                ? CommunityMenus.text("&c当前会员等级无法佩戴")
+                : messages.component(selected ? "titles.selected" : "titles.click-select"));
+            meta.lore(lore.stream().map(line -> line.decoration(TextDecoration.ITALIC, false)).toList());
+            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES, ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
+            if (selected) {
+                meta.setEnchantmentGlintOverride(true);
             }
-            boolean locked=choice.personal()&&state.personal(type).stream()
-                .filter(t->choice.key().equals("personal:"+t.id())).anyMatch(t->!RankGate.allows(titles.memberRank(player.getUniqueId()),t.requiredRank()));
-            lore.add(locked?CommunityMenus.text("&c当前不可佩戴"):messages.component(choice.key().equals(state.selection(type))
-                ? "titles.selected" : "titles.click-select"));
-            meta.lore(lore.stream().map(line -> line.decoration(
-                net.kyori.adventure.text.format.TextDecoration.ITALIC, false
-            )).toList());
             item.setItemMeta(meta);
             holder.inventory.setItem(slot, item);
             holder.bySlot.put(slot, choice);
         }
-        holder.inventory.setItem(49, simpleItem(
-            Material.ARROW, messages.component("titles.back"), List.of()
+
+        holder.inventory.setItem(LIB_BACK_SLOT, simpleItem(
+            Material.ARROW,
+            messages.component("titles.back"),
+            List.of(CommunityMenus.text("&7返回称号库总览"), Component.empty(), CommunityMenus.text("&e点击返回！"))
+        ));
+        if (type == AffixType.PREFIX) {
+            holder.inventory.setItem(LIB_SWITCH_SLOT, SocialNav.item(
+                Material.BOOK, "&b切换到后缀库", "查看与切换后缀称号", "", "&e点击切换！"
+            ));
+        } else if (canOpenPrefix(player, state)) {
+            holder.inventory.setItem(LIB_SWITCH_SLOT, SocialNav.item(
+                Material.BOOK, "&d切换到前缀库", "查看与切换前缀称号", "", "&e点击切换！"
+            ));
+        } else {
+            holder.inventory.setItem(LIB_SWITCH_SLOT, SocialNav.item(
+                Material.BOOK, "&7切换到前缀库", "暂未拥有可佩戴的前缀", "可前往点券商店选购专属前缀"
+            ));
+        }
+        holder.inventory.setItem(LIB_PREVIEW_SLOT, previewHead(
+            player, activePersonalCount(state, AffixType.PREFIX), activePersonalCount(state, AffixType.SUFFIX)
+        ));
+        holder.inventory.setItem(LIB_STORE_SLOT, SocialNav.item(
+            Material.CHEST, "&6点券商店", "选购更多专属前缀与后缀", "", "&e点击打开！"
+        ));
+        holder.inventory.setItem(LIB_CLOSE_SLOT, SocialNav.item(
+            Material.BARRIER, "&c关闭", "关闭当前菜单"
         ));
         player.openInventory(holder.inventory);
+    }
+
+    private ItemStack previewHead(Player player, long personalPrefixes, long personalSuffixes) {
+        String prefix = titles.prefixLegacy(player);
+        String suffix = titles.suffixLegacy(player);
+        ItemStack head = SocialNav.item(
+            Material.PLAYER_HEAD,
+            "&a当前佩戴效果",
+            "完整显示： &f" + identity(prefix, player.getName(), suffix),
+            "当前前缀： " + TitleMenuSupport.displayOrFallback(prefix, "&7无前缀"),
+            "当前后缀： " + TitleMenuSupport.displayOrFallback(suffix, "&7无后缀"),
+            "",
+            "专属前缀： &d" + personalPrefixes + " 个",
+            "专属后缀： &b" + personalSuffixes + " 个"
+        );
+        SocialNav.head(head, player.getUniqueId(), player.getName());
+        return head;
+    }
+
+    private boolean canOpenPrefix(Player player, TitleState state) {
+        return isStaff(player) || activePersonalCount(state, AffixType.PREFIX) > 0;
+    }
+
+    private static long activePersonalCount(TitleState state, AffixType type) {
+        return state.personal(type).stream().filter(t -> !t.expired()).count();
+    }
+
+    private boolean isLocked(Player player, TitleState state, AffixType type, TitleChoice choice) {
+        if (!choice.personal()) return false;
+        return state.personal(type).stream()
+            .filter(t -> choice.key().equals("personal:" + t.id()))
+            .anyMatch(t -> !RankGate.allows(titles.memberRank(player.getUniqueId()), t.requiredRank()));
+    }
+
+    private static Material choiceIcon(TitleChoice choice) {
+        if (choice.personal()) return Material.NAME_TAG;
+        if ("builtin:auto".equals(choice.key())) return Material.COMPASS;
+        return material(choice.key());
     }
 
     CompletableFuture<UUID> grant(
@@ -291,7 +432,9 @@ final class PaperTitleService implements Listener, AutoCloseable {
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
-        states.remove(event.getPlayer().getUniqueId());
+        UUID id = event.getPlayer().getUniqueId();
+        states.remove(id);
+        saving.remove(id);
     }
 
     @EventHandler
@@ -301,18 +444,56 @@ final class PaperTitleService implements Listener, AutoCloseable {
         event.setCancelled(true);
         if (!(event.getWhoClicked() instanceof Player player)
             || event.getClickedInventory() != event.getView().getTopInventory()) return;
-        if (inventoryHolder instanceof AffixHubHolder) {
-            if (event.getRawSlot() == 11) openLibrary(player, AffixType.PREFIX);
-            if (event.getRawSlot() == 15) openLibrary(player, AffixType.SUFFIX);
+        int slot = event.getRawSlot();
+        if (inventoryHolder instanceof AffixHubHolder hub) {
+            String route = hub.routes.get(slot);
+            if (route != null) {
+                player.performCommand("cct " + route);
+                return;
+            }
+            if (slot == HUB_PREFIX_SLOT) openLibrary(player, AffixType.PREFIX, 0);
+            else if (slot == HUB_SUFFIX_SLOT) openLibrary(player, AffixType.SUFFIX, 0);
+            else if (slot == HUB_BACK_SLOT) player.performCommand("cct me");
+            else if (slot == HUB_CLOSE_SLOT) player.closeInventory();
+            else if (slot == HUB_STORE_SLOT) player.performCommand("cct store");
             return;
         }
         TitleHolder holder = (TitleHolder) inventoryHolder;
-        if (event.getRawSlot() == 49) {
+        String route = holder.routes.get(slot);
+        if (route != null) {
+            player.performCommand("cct " + route);
+            return;
+        }
+        if (slot == LIB_PREV_SLOT && holder.page > 0) {
+            openLibrary(player, holder.type, holder.page - 1);
+            return;
+        }
+        if (slot == LIB_NEXT_SLOT && holder.hasNextPage) {
+            openLibrary(player, holder.type, holder.page + 1);
+            return;
+        }
+        if (slot == LIB_BACK_SLOT) {
             open(player);
             return;
         }
-        TitleChoice choice = holder.bySlot.get(event.getRawSlot());
-        if (choice != null) select(player, choice);
+        if (slot == LIB_SWITCH_SLOT) {
+            AffixType other = holder.type == AffixType.PREFIX ? AffixType.SUFFIX : AffixType.PREFIX;
+            openLibrary(player, other, 0);
+            return;
+        }
+        if (slot == LIB_STORE_SLOT) {
+            player.performCommand("cct store");
+            return;
+        }
+        if (slot == LIB_CLOSE_SLOT) {
+            player.closeInventory();
+            return;
+        }
+        TitleChoice choice = holder.bySlot.get(slot);
+        if (choice != null) {
+            if (choice.key().equals(holder.selected)) return;
+            select(player, choice, holder);
+        }
     }
 
     @EventHandler
@@ -321,7 +502,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
             || event.getInventory().getHolder(false) instanceof AffixHubHolder) event.setCancelled(true);
     }
 
-    private void select(Player player, TitleChoice choice) {
+    private void select(Player player, TitleChoice choice, TitleHolder fromGui) {
         TitleState available = states.get(player.getUniqueId());
         if (available == null
             || choices(player, available, choice.type()).stream()
@@ -329,36 +510,46 @@ final class PaperTitleService implements Listener, AutoCloseable {
             player.sendMessage(messages.component(choice.type()==AffixType.PREFIX ? "commands.no-permission" : "titles.not-available"));
             return;
         }
-        if(choice.personal()&&available.personal(choice.type()).stream()
-            .filter(t->choice.key().equals("personal:"+t.id())).noneMatch(t->RankGate.allows(titles.memberRank(player.getUniqueId()),t.requiredRank()))){
-            player.sendMessage(choice.type()==AffixType.PREFIX ? messages.component("commands.no-permission") : CommunityMenus.text("&c当前会员等级无法佩戴此称号。"));return;
+        if (isLocked(player, available, choice.type(), choice)) {
+            player.sendMessage(choice.type()==AffixType.PREFIX ? messages.component("commands.no-permission") : CommunityMenus.text("&c当前会员等级无法佩戴此称号."));return;
         }
-        player.closeInventory();
+        UUID uuid = player.getUniqueId();
+        if (!saving.add(uuid)) {
+            player.sendMessage(messages.component("titles.saving"));
+            return;
+        }
         player.sendMessage(messages.component("titles.saving"));
         CompletableFuture.runAsync(
             () -> {
-                if(choice.key().equals("builtin:auto"))deleteSelection(player.getUniqueId(),choice.type());
-                else saveSelection(player.getUniqueId(), choice.type(), choice.key());
+                if (choice.key().equals("builtin:auto")) deleteSelection(uuid, choice.type());
+                else saveSelection(uuid, choice.type(), choice.key());
             }, blockingExecutor
-        ).thenCompose(ignored -> applyLuckPerms(player.getUniqueId(), choice.type(),
-            choice.key().equals("builtin:auto")?null:choice.type() == AffixType.SUFFIX && choice.value().isBlank()
+        ).thenCompose(ignored -> applyLuckPerms(uuid, choice.type(),
+            choice.key().equals("builtin:auto") ? null : choice.type() == AffixType.SUFFIX && choice.value().isBlank()
                 ? "&r" : choice.value()))
             .whenComplete((ignored, failure) -> main(() -> {
+                saving.remove(uuid);
                 if (!player.isOnline()) return;
                 if (failure != null) {
-                    logger.warn("Unable to select title for " + player.getUniqueId(), unwrap(failure));
+                    logger.warn("Unable to select title for " + uuid, unwrap(failure));
                     player.sendMessage(messages.component("titles.save-failed"));
                     return;
                 }
-                TitleState old = states.get(player.getUniqueId());
-                if (old != null) states.put(player.getUniqueId(), old.withSelection(choice.type(), choice.key()));
-                TitleState current = states.get(player.getUniqueId());
-                TitleChoice prefix = choice.type() == AffixType.PREFIX
-                    ? choice : resolveCached(player, current, AffixType.PREFIX);
+                TitleState old = states.get(uuid);
+                if (old != null) {
+                    states.put(uuid, choice.key().equals("builtin:auto")
+                        ? old.withoutSelection(choice.type())
+                        : old.withSelection(choice.type(), choice.key()));
+                }
+                TitleState current = states.get(uuid);
+                TitleChoice prefix = resolveCached(player, current, AffixType.PREFIX);
                 refreshVisuals(player, prefix);
                 player.sendMessage(messages.component("titles.changed", Map.of(
                     "identity", titles.playerIdentityLegacy(player)
                 )));
+                if (fromGui != null && player.getOpenInventory().getTopInventory() == fromGui.inventory) {
+                    openLibrary(player, choice.type(), fromGui.page);
+                }
             }));
     }
 
@@ -523,6 +714,11 @@ final class PaperTitleService implements Listener, AutoCloseable {
 
     void refreshPlayer(Player player) {
         refreshVisuals(player, resolveCached(player, states.get(player.getUniqueId()), AffixType.PREFIX));
+    }
+
+    int tabSortWeight(Player player) {
+        TitleChoice prefix = resolveCached(player, states.get(player.getUniqueId()), AffixType.PREFIX);
+        return Math.min(prefix.sortWeight(), weight(titles.primaryGroup(player)));
     }
 
     private TitleChoice resolveCached(Player player, TitleState state, AffixType type) {
@@ -768,12 +964,9 @@ final class PaperTitleService implements Listener, AutoCloseable {
     private static ItemStack simpleItem(Material material, Component name, List<Component> lore) {
         ItemStack item = new ItemStack(material);
         ItemMeta meta = item.getItemMeta();
-        meta.displayName(name.decoration(
-            net.kyori.adventure.text.format.TextDecoration.ITALIC, false
-        ));
-        meta.lore(lore.stream().map(line -> line.decoration(
-            net.kyori.adventure.text.format.TextDecoration.ITALIC, false
-        )).toList());
+        meta.displayName(name.decoration(TextDecoration.ITALIC, false));
+        meta.lore(lore.stream().map(line -> line.decoration(TextDecoration.ITALIC, false)).toList());
+        meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES, ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
         item.setItemMeta(meta);
         return item;
     }
@@ -865,6 +1058,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
         if (expiryTask >= 0) plugin.getServer().getScheduler().cancelTask(expiryTask);
         expiryTask = -1;
         states.clear();
+        saving.clear();
     }
 
     enum AffixType {
@@ -903,6 +1097,12 @@ final class PaperTitleService implements Listener, AutoCloseable {
             updated.put(type, value);
             return new TitleState(Map.copyOf(updated), personalTitles, true);
         }
+        TitleState withoutSelection(AffixType type) {
+            Map<AffixType, String> updated = new java.util.EnumMap<>(AffixType.class);
+            updated.putAll(selections);
+            updated.remove(type);
+            return new TitleState(Map.copyOf(updated), personalTitles, true);
+        }
         TitleState withImportedTitle(PersonalTitle title, String selection) {
             List<PersonalTitle> updatedTitles = new ArrayList<>(personalTitles);
             updatedTitles.add(title);
@@ -914,7 +1114,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
         TitleState markImported() { return new TitleState(selections, personalTitles, true); }
     }
 
-    private record TitleChoice(
+    record TitleChoice(
         AffixType type, String key, String value, String displayName, int sortWeight,
         boolean personal, Instant expiresAt, boolean managed
     ) { }
@@ -925,13 +1125,18 @@ final class PaperTitleService implements Listener, AutoCloseable {
         private final List<TitleChoice> choices;
         private final String selected;
         private final AffixType type;
+        private final int page;
+        private final boolean hasNextPage;
         private final Map<Integer, TitleChoice> bySlot = new ConcurrentHashMap<>();
+        private final Map<Integer, String> routes = new ConcurrentHashMap<>();
         private Inventory inventory;
 
-        private TitleHolder(List<TitleChoice> choices, String selected, AffixType type) {
+        private TitleHolder(List<TitleChoice> choices, String selected, AffixType type, int page, boolean hasNextPage) {
             this.choices = choices;
             this.selected = selected;
             this.type = type;
+            this.page = page;
+            this.hasNextPage = hasNextPage;
         }
 
         @Override
@@ -939,6 +1144,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
     }
 
     private static final class AffixHubHolder implements InventoryHolder {
+        private final Map<Integer, String> routes = new ConcurrentHashMap<>();
         private Inventory inventory;
 
         @Override

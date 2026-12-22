@@ -18,6 +18,39 @@ class PaperChatMentionTest {
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
 
     @Test
+    void postFormatterGradientPreservesHoverClickBodyAndUnmatchedNames() {
+        var identity = Component.text("Steve")
+            .clickEvent(net.kyori.adventure.text.event.ClickEvent.suggestCommand("@Steve "))
+            .hoverEvent(Component.text("玩家资料"));
+        var input = Component.empty().append(identity).append(Component.text(" : @alex 你好 @Nobody @所有人 @Alex2"));
+        Component gradient = MentionColorPreset.OCEAN.render("@Alex");
+        var output = PaperChatMention.highlightRendered(input, Map.of("alex", gradient));
+        assertEquals("Steve : @Alex 你好 @Nobody @所有人 @Alex2", PLAIN.serialize(output));
+        assertEquals(identity, output.children().getFirst());
+        assertTrue(containsGradient(output, gradient));
+        assertFalse(PLAIN.serialize(output).contains("§"));
+    }
+
+    private static boolean containsGradient(Component value, Component expected) {
+        return value.equals(expected) || value.children().stream().anyMatch(child -> containsGradient(child, expected));
+    }
+
+    @Test
+    void fullMentionAndRepeatedMentionsKeepEveryRgbStep() {
+        for (var preset : MentionColorPreset.values()) {
+            var gradient = preset.render("@Alex");
+            var out = PaperChatMention.highlightRendered(Component.text("@Alex @Alex"),
+                Map.of("alex", gradient));
+            assertEquals("@Alex @Alex", PLAIN.serialize(out));
+            assertTrue(containsGradient(out, gradient));
+            assertEquals(5, gradient.children().stream().map(Component::color).distinct().count());
+            var single = PaperChatMention.highlightRendered(Component.text("@Alex"), Map.of("alex", gradient));
+            assertEquals("@Alex", PLAIN.serialize(single));
+            assertEquals(gradient.children(), single.children());
+        }
+    }
+
+    @Test
     void highlightsOnlinePlayerWithNonBoldRgbGradientAndCanonicalCase() {
         var result = PaperChatMention.formatMentions(
             "你好 @gouc 快来帮忙",

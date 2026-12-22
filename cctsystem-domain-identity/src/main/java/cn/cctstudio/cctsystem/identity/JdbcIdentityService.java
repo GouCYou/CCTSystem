@@ -30,6 +30,22 @@ final class JdbcIdentityService implements IdentityService {
             normalized_name = VALUES(normalized_name),
             last_seen_at = GREATEST(last_seen_at, VALUES(last_seen_at))
         """;
+    private static final String UPSERT_PLAYER_VANISHED = """
+        INSERT INTO cct_players(
+            player_uuid, current_name, normalized_name, first_seen_at, last_seen_at
+        ) VALUES (?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            current_name = VALUES(current_name),
+            normalized_name = VALUES(normalized_name)
+        """;
+    private static final String UPSERT_NAME_HISTORY_VANISHED = """
+        INSERT IGNORE INTO cct_player_name_history(
+            player_uuid, player_name, normalized_name, first_used_at, last_used_at
+        ) VALUES (?, ?, ?, ?, ?)
+        """;
+    private static final String FIND_VANISH_ENABLED = """
+        SELECT enabled FROM cct_vanish_profiles WHERE player_uuid = ?
+        """;
     private static final String LOCK_NAME_OWNER = """
         SELECT player_uuid
         FROM cct_players
@@ -70,7 +86,10 @@ final class JdbcIdentityService implements IdentityService {
                 try {
                     Timestamp timestamp = Timestamp.from(seenAt);
                     ensureNameOwner(connection, normalizedName, playerUuid);
-                    try (PreparedStatement statement = connection.prepareStatement(UPSERT_PLAYER)) {
+                    boolean vanished = isVanished(connection, playerUuid);
+                    try (PreparedStatement statement = connection.prepareStatement(
+                        vanished ? UPSERT_PLAYER_VANISHED : UPSERT_PLAYER
+                    )) {
                         statement.setBytes(1, UuidBinary.encode(playerUuid));
                         statement.setString(2, validName);
                         statement.setString(3, normalizedName);
@@ -78,7 +97,9 @@ final class JdbcIdentityService implements IdentityService {
                         statement.setTimestamp(5, timestamp);
                         statement.executeUpdate();
                     }
-                    try (PreparedStatement statement = connection.prepareStatement(UPSERT_NAME_HISTORY)) {
+                    try (PreparedStatement statement = connection.prepareStatement(
+                        vanished ? UPSERT_NAME_HISTORY_VANISHED : UPSERT_NAME_HISTORY
+                    )) {
                         statement.setBytes(1, UuidBinary.encode(playerUuid));
                         statement.setString(2, validName);
                         statement.setString(3, normalizedName);
@@ -97,6 +118,20 @@ final class JdbcIdentityService implements IdentityService {
                 throw new CompletionException("Unable to persist player identity", exception);
             }
         }, executors.blocking());
+    }
+
+    private static boolean isVanished(Connection connection, UUID playerUuid) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(FIND_VANISH_ENABLED)) {
+            statement.setBytes(1, UuidBinary.encode(playerUuid));
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() && result.getBoolean(1);
+            }
+        } catch (SQLException exception) {
+            if ("42S02".equals(exception.getSQLState())) {
+                return false;
+            }
+            throw exception;
+        }
     }
 
     private static void ensureNameOwner(

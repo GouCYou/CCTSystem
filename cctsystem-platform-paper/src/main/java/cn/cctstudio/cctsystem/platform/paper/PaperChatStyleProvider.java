@@ -54,11 +54,12 @@ final class PaperChatStyleProvider {
 
     Shout format(Player player, String rawMessage) {
         String body;
-        String message = MESSAGE_START + cleanMessage(rawMessage) + MESSAGE_END;
-        if (enabled("CMI")) {
-            body = cmi(player, message);
-        } else if (enabled("ChatFormatter")) {
+        String message = MESSAGE_START + cn.cctstudio.cctsystem.bridge.NetworkMention.encodeColors(
+            withoutMarkers(rawMessage).strip(), RankGate.allows(nicknames.memberRank(player.getUniqueId()), "mvpp")) + MESSAGE_END;
+        if (enabled("ChatFormatter")) {
             body = chatFormatter(player, message);
+        } else if (enabled("CMI")) {
+            body = cmi(player, message);
         } else {
             body = defaultFormat(player, message);
         }
@@ -212,12 +213,6 @@ final class PaperChatStyleProvider {
 
     private boolean enabled(String pluginName) {
         return plugin.getServer().getPluginManager().isPluginEnabled(pluginName);
-    }
-
-    private static String cleanMessage(String message) {
-        return withoutMarkers(message).replace('§', ' ')
-            .replaceAll("(?i)&[0-9A-FK-ORX]", "")
-            .strip();
     }
 
     static String markMention(String format) {

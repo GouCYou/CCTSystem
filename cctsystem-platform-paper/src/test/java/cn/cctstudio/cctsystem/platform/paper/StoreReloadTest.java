@@ -13,9 +13,11 @@ class StoreReloadTest {
         Files.writeString(file,yaml.replace("true","false"));
         assertFalse(CommunityMenus.readStore(file.toFile()).getBoolean(path));
         assertTrue(before.getBoolean(path));
-        for(String invalid:new String[]{"sections: [","",yaml.replace("true","typo"),yaml.replace("50","-1")}){
+        for(String invalid:new String[]{"sections: [","",yaml.replace("true","typo"),yaml.replace("50","-1"),yaml+"guild:\n  price: 0\n",yaml+"guild:\n  price: abc\n"}){
             Files.writeString(file,invalid);
             assertThrows(IllegalArgumentException.class,()->CommunityMenus.readStore(file.toFile()));
         }
+        Files.writeString(file,yaml+"guild:\n  price: 100\n");
+        assertEquals(100,CommunityMenus.readStore(file.toFile()).getInt("guild.price"));
     }
 }

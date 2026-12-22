@@ -372,7 +372,7 @@ final class PaperVanishService implements Listener {
             player.setSleepingIgnored(false);
             playtimeSnapshots.remove(player.getUniqueId());
         }
-        sendState(player, enabled);
+        sendState(player, enabled, notify);
         if (notify && settings.fakeJoinLeave()) {
             net.kyori.adventure.text.Component fake = messages.component(
                 enabled ? "vanish.fake-quit" : "vanish.fake-join",
@@ -469,7 +469,7 @@ final class PaperVanishService implements Listener {
         }
     }
 
-    private void sendState(Player player, boolean enabled) {
+    private void sendState(Player player, boolean enabled, boolean manualToggle) {
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (DataOutputStream output = new DataOutputStream(bytes)) {
@@ -477,6 +477,7 @@ final class PaperVanishService implements Listener {
                 output.writeUTF(player.getUniqueId().toString());
                 output.writeBoolean(enabled);
                 output.writeUTF(serverId);
+                output.writeBoolean(manualToggle);
             }
             player.sendPluginMessage(plugin, PaperNetworkChat.CHANNEL, bytes.toByteArray());
         } catch (IOException exception) {

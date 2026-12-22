@@ -116,10 +116,10 @@ final class PaperAntiRedstoneAdapter implements AutoCloseable {
             double radius = Math.max(1.0, Math.min(128.0, config.getDouble("nearby-radius", 20.0)));
             List<String> lines = config.getStringList("broadcast");
             if (lines.isEmpty()) lines = List.of(
-                "&c&l检测到高频红石装置，已自动清除并上报管理员。",
+                "&c&l检测到高频红石装置，已自动清除并上报管理员.",
                 "&7服务器：&f{server}  &7世界：&f{world}  &7坐标：&f{x}, {y}, {z}",
                 "&7附近玩家：&f{players}",
-                "&e请勿搭建高频红石装置，再次发现可能导致账户被封停。"
+                "&e请勿搭建高频红石装置，再次发现可能导致账户被封停."
             );
             final PaperAntiRedstoneAdapter[] installed = new PaperAntiRedstoneAdapter[1];
             Object decorated = Proxy.newProxyInstance(

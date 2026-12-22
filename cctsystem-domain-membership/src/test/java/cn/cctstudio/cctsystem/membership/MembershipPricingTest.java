@@ -89,6 +89,30 @@ final class MembershipPricingTest {
         assertEquals("MEMBERSHIP_UPGRADE_MODE_REQUIRED", exception.code());
     }
 
+    @Test
+    void vipAndVipPlusBindingOffersProduceExactPricesAcrossTwelveMonths() {
+        MembershipTier vip150 = tier("vip", 100, 150);
+        MembershipTier vipPlus300 = tier("vip_plus", 200, 300);
+        Promotion vipBinding = new Promotion(
+            null, "绑定专享", "vip", 3_334, NOW, Instant.parse("9999-12-31T00:00:00Z"), 0, "BINDING"
+        );
+        Promotion vipPlusBinding = new Promotion(
+            null, "绑定专享", "vip_plus", 1_667, NOW, Instant.parse("9999-12-31T00:00:00Z"), 0, "BINDING"
+        );
+        for (int months = 1; months <= 12; months++) {
+            MembershipQuote vipQuote = MembershipPricing.quote(
+                vip150, months, UpgradeMode.NONE, null, 0, vipBinding, NOW, 60
+            );
+            MembershipQuote vipPlusQuote = MembershipPricing.quote(
+                vipPlus300, months, UpgradeMode.NONE, null, 0, vipPlusBinding, NOW, 60
+            );
+            assertEquals(150 * months, vipQuote.basePricePoints());
+            assertEquals(100 * months, vipQuote.finalPricePoints());
+            assertEquals(300 * months, vipPlusQuote.basePricePoints());
+            assertEquals(250 * months, vipPlusQuote.finalPricePoints());
+        }
+    }
+
     private static MembershipTier tier(String key, int priority, int price) {
         return new MembershipTier(
             key, key.toUpperCase(), priority, key, 30, price, 8_000,

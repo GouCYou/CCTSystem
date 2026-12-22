@@ -44,7 +44,14 @@ final class MigrationRunner {
         new Migration(23, "community", "/db/migration/V23__community.sql"),
         new Migration(24, "guild_profile", "/db/migration/V24__guild_profile.sql"),
         new Migration(25, "friend_requests", "/db/migration/V25__friend_requests.sql"),
-        new Migration(26, "presence_title", "/db/migration/V26__presence_title.sql")
+        new Migration(26, "presence_title", "/db/migration/V26__presence_title.sql"),
+        new Migration(27, "guild_invite_inviter", "/db/migration/V27__guild_invite_inviter.sql"),
+        new Migration(28, "progression_guild_store", "/db/migration/V28__progression_guild_store.sql"),
+        new Migration(29, "guild_rename_tag_cooldown", "/db/migration/V29__guild_rename_tag_cooldown.sql"),
+        new Migration(30, "mail_deleted_at", "/db/migration/V30__mail_deleted_at.sql"),
+        new Migration(31, "presence_weight", "/db/migration/V31__presence_weight.sql"),
+        new Migration(32, "survival_flight_quota", "/db/migration/V32__survival_flight_quota.sql"),
+        new Migration(33, "parkour_exchange_ledger", "/db/migration/V33__parkour_exchange_ledger.sql")
     );
 
     private final DataSource dataSource;

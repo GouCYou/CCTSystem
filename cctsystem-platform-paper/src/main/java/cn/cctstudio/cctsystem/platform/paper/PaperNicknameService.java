@@ -94,7 +94,7 @@ final class PaperNicknameService implements Listener {
         this.messages = messages;
         this.titles = titles;
         this.serverId = serverId;
-        this.profiles = new PaperNicknameProfiles();
+        this.profiles = new PaperNicknameProfiles(plugin.getDataFolder().toPath().resolve("skin-cache"), blockingExecutor);
         this.tabIntegration = new PaperTabIntegration(plugin, logger);
         for (Player player : plugin.getServer().getOnlinePlayers()) {
             realNames.put(player.getUniqueId(), player.getName());
@@ -225,6 +225,11 @@ final class PaperNicknameService implements Listener {
 
     String memberRank(UUID id) { return titles.memberRank(id); }
 
+    String publicRankLabel(Player player) {
+        String rank = anonymous(player) ? displayRank(player) : memberRank(player.getUniqueId());
+        return titles.rankLabel(rank);
+    }
+
     String prefixLegacy(Player player) {
         NickProfile profile = active.get(player.getUniqueId());
         return profile == null
@@ -237,6 +242,16 @@ final class PaperNicknameService implements Listener {
         return profile == null
             ? titles.suffixLegacy(player)
             : titles.suffixLegacy(profile.displayRank());
+    }
+
+    int tabSortWeight(Player player) {
+        NickProfile profile = active.get(player.getUniqueId());
+        if (profile != null) {
+            return PaperTitleService.weight(profile.displayRank());
+        }
+        return titleService != null
+            ? titleService.tabSortWeight(player)
+            : PaperTitleService.weight(titles.primaryGroup(player));
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -473,7 +488,7 @@ final class PaperNicknameService implements Listener {
         profiles.resolve(player, value).whenComplete((texture, failure) -> main(() -> {
             if (chatInputs.get(uuid) != request || !player.isOnline()) return;
             if (failure != null) {
-                rejectInput(player, request, "nickname.skin-unavailable");
+                rejectInput(player, request, skinError(failure));
                 return;
             }
             chatInputs.remove(uuid, request);
@@ -583,8 +598,8 @@ final class PaperNicknameService implements Listener {
             if (!player.isOnline()) return;
             if (failure != null) {
                 Throwable cause = unwrap(failure);
-                if (cause instanceof PaperNicknameProfiles.SkinUnavailableException) {
-                    player.sendMessage(messages.component("nickname.skin-unavailable"));
+                if (cause instanceof NicknameSkinLookup.Failure) {
+                    player.sendMessage(messages.component(skinError(failure)));
                 } else if (cause instanceof DuplicateNicknameException) {
                     player.sendMessage(messages.component("nickname.name-in-use"));
                 } else if (cause instanceof NickLimitException) {
@@ -800,7 +815,7 @@ final class PaperNicknameService implements Listener {
         profiles.resolve(player, profile.skinName()).whenComplete((texture, failure) -> main(() -> {
             if (!player.isOnline() || active.get(player.getUniqueId()) != profile) return;
             if (failure != null) {
-                player.sendMessage(messages.component("nickname.skin-unavailable"));
+                player.sendMessage(messages.component(skinError(failure)));
                 applyVisuals(player, profile, profiles.originalTexture(player));
             } else {
                 applyVisuals(player, profile, texture);
@@ -968,6 +983,11 @@ final class PaperNicknameService implements Listener {
             .putLong(uuid.getMostSignificantBits())
             .putLong(uuid.getLeastSignificantBits())
             .array();
+    }
+
+    private static String skinError(Throwable failure) {
+        return unwrap(failure) instanceof NicknameSkinLookup.Failure error
+            ? "nickname.skin-" + error.reason : "nickname.skin-unavailable";
     }
 
     private static Throwable unwrap(Throwable throwable) {

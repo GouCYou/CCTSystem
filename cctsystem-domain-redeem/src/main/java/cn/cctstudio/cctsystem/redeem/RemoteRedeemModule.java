@@ -2,6 +2,7 @@ package cn.cctstudio.cctsystem.redeem;
 
 import cn.cctstudio.cctsystem.bridge.BridgeRpcClient;
 import cn.cctstudio.cctsystem.bridge.BridgeRpcClientProvider;
+import cn.cctstudio.cctsystem.bridge.LocalRpcClientProvider;
 import cn.cctstudio.cctsystem.contract.NodeRole;
 import cn.cctstudio.cctsystem.contract.PlatformType;
 import cn.cctstudio.cctsystem.core.module.CctModule;
@@ -31,7 +32,9 @@ public final class RemoteRedeemModule implements CctModule {
         if (context.providers().find(RedeemCodeServiceProvider.KEY).isPresent()) {
             return CompletableFuture.completedFuture(null);
         }
-        BridgeRpcClient bridge = context.providers().find(BridgeRpcClientProvider.KEY).orElseThrow();
+        BridgeRpcClient bridge = context.providers().find(LocalRpcClientProvider.KEY)
+            .or(() -> context.providers().find(BridgeRpcClientProvider.KEY))
+            .orElseThrow();
         context.providers().register(
             RedeemCodeServiceProvider.KEY,
             new RemoteRedeemCodeService(bridge)

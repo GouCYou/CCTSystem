@@ -19,8 +19,7 @@ import static cn.cctstudio.cctsystem.platform.paper.CommunityGroups.*;
 
 final class CommunityMenus implements Listener {
     static final Map<UUID,String> temporary=new ConcurrentHashMap<>();
-    DuelParty duels;
-    record Summary(String level,String xp,String guild,String guildLevel,String status,String partySize){}
+    record Summary(String level,String xp,String guild,String guildLevel,String status,String partySize,String membershipExpiry){}
     static final Map<UUID,Summary> summaries=new ConcurrentHashMap<>();
     static volatile List<String[]> ranking=List.of();
     static String leaderboard(int index){
@@ -35,8 +34,13 @@ final class CommunityMenus implements Listener {
     final CommunityDb db;
     final CommunityGroups groups;
     volatile YamlConfiguration config;
+    volatile ProgressionConfig progression=ProgressionConfig.defaults();
     volatile Map<String,CommunityWeb.Product> catalog=Map.of();
+    EventSpool spool;
+    ActivityTracker activityTracker;
+    PaperMailbox mailbox;
     private final File storeFile;
+    private final File progressionFile;
     private long modified;
     final boolean lobby;
     final Map<UUID,String[]> profiles=new HashMap<>();
@@ -51,6 +55,12 @@ final class CommunityMenus implements Listener {
         File file=new File(plugin.getDataFolder(),"store.yml");
         if(!file.exists())plugin.saveResource("store.yml",false);
         storeFile=file;
+        File progFile=new File(plugin.getDataFolder(),"progression.yml");
+        if(!progFile.exists())plugin.saveResource("progression.yml",false);
+        progressionFile=progFile;
+        progression=ProgressionConfig.load(progFile);
+        plugin.getLogger().info("Progression config loaded: rule=" + progression.ruleVersion
+            + " shadow=" + progression.shadowMode + " hash=" + progression.configHash.substring(0, 12));
         modified=file.lastModified();
         config=YamlConfiguration.loadConfiguration(file);
         catalog=CommunityWeb.catalog(this);
@@ -67,7 +77,18 @@ final class CommunityMenus implements Listener {
             styles.put(key,new Style(key,config.getInt(path+"level"),config.getInt(path+"cost"),config.getString(path+"color","f"),config.getString(path+"name",key)));
         }
         groups=new CommunityGroups(config.getIntegerList("guild.capacities"),styles);
+        groups.progression=progression;
         Bukkit.getPluginManager().registerEvents(this,plugin);
+        if(lobby){
+            for(org.bukkit.World world:Bukkit.getWorlds())disableLocatorBar(world);
+            // Re-send virtual level bar periodically so join/world/plugin XP packets cannot permanently blank it.
+            Bukkit.getScheduler().runTaskTimer(plugin,()->{
+                for(Player p:Bukkit.getOnlinePlayers()){
+                    var data=profiles.get(p.getUniqueId());
+                    if(data!=null)applyExperienceBar(p,data);
+                }
+            },100L,100L);
+        }
         Bukkit.getScheduler().runTaskTimer(plugin,()->{
             if(lobby)db.tx(c->{
                 update(c,"DELETE FROM cct_friends WHERE state='pending' AND expires_at<=UTC_TIMESTAMP() LIMIT 500");
@@ -97,7 +118,19 @@ final class CommunityMenus implements Listener {
                     throw new IllegalArgumentException("商品配置无效 "+base);
             }
         }
+        if (next.contains("guild.price") && (!next.isInt("guild.price") || next.getInt("guild.price") <= 0))
+            throw new IllegalArgumentException("公会创建价格无效");
+        if (next.contains("survival-flight.enabled") && !next.isBoolean("survival-flight.enabled"))
+            throw new IllegalArgumentException("survival-flight.enabled 必须为布尔值");
+        for (String tier : List.of("vipp", "mvp")) {
+            String path = "survival-flight.quotas." + tier;
+            if (next.contains(path) && (!next.isInt(path) || next.getInt(path) <= 0))
+                throw new IllegalArgumentException(path + " 必须为正整数");
+        }
         return next;
+    }
+    int guildCreatePrice() {
+        return config.getInt("guild.price", 0);
     }
     private static void validateSwitch(YamlConfiguration cfg,String base){
         for(String key:List.of("enabled","allow-temporary"))
@@ -125,6 +158,8 @@ final class CommunityMenus implements Listener {
     static Component text(String s){
         return LegacyComponentSerializer.legacyAmpersand().deserialize(s).decoration(TextDecoration.ITALIC,false);
     }
+    private long lastSilentFailureLog;
+
     <T> void async(Player p,CompletionStage<T> task,Consumer<T> callback){
         task.whenComplete((value,error)->{
             if(!plugin.isEnabled())return;
@@ -135,7 +170,22 @@ final class CommunityMenus implements Listener {
                 if(cause instanceof Refused)p.sendMessage(SocialChat.frame(Component.text(cause.getMessage(),net.kyori.adventure.text.format.NamedTextColor.RED)));
                 else{
                     plugin.getLogger().log(java.util.logging.Level.WARNING,"Community action failed",cause);
-                    p.sendMessage(text("&c操作未完成，请核对记录后再试。"));
+                    p.sendMessage(text("&c操作未完成，请核对记录后再试."));
+                }
+            });
+        });
+    }
+    <T> void asyncSilent(Player p,CompletionStage<T> task,Consumer<T> callback){
+        task.whenComplete((value,error)->{
+            if(!plugin.isEnabled())return;
+            Bukkit.getScheduler().runTask(plugin,()->{
+                if(!p.isOnline())return;
+                if(error==null){callback.accept(value);return;}
+                Throwable cause=error;while(cause instanceof CompletionException)cause=cause.getCause();
+                long now=System.currentTimeMillis();
+                if(now-lastSilentFailureLog>=60_000L){
+                    lastSilentFailureLog=now;
+                    plugin.getLogger().log(java.util.logging.Level.WARNING,"Background community sync failed",cause);
                 }
             });
         });
@@ -183,26 +233,54 @@ final class CommunityMenus implements Listener {
         });
     }
     @EventHandler public void quit(PlayerQuitEvent e){var id=e.getPlayer().getUniqueId();profiles.remove(id);tags.remove(id);temporary.remove(id);summaries.remove(id);}
+    @EventHandler(priority=EventPriority.MONITOR) public void worldChanged(PlayerChangedWorldEvent e){
+        if(lobby)resendExperienceBarLater(e.getPlayer(),5L);
+    }
+    @EventHandler(priority=EventPriority.MONITOR) public void respawned(PlayerRespawnEvent e){
+        if(lobby)resendExperienceBarLater(e.getPlayer(),5L);
+    }
+    void applyExperienceBar(Player p,String[] data){
+        if(!lobby||data==null||data.length<3||!p.isOnline())return;
+        float goal=Float.parseFloat(data[2]);
+        float xp=Float.parseFloat(data[1]);
+        float progress=goal>0f&&Float.isFinite(goal)&&Float.isFinite(xp)
+            ?Math.clamp(xp/goal,0f,1f):0f;
+        p.sendExperienceChange(progress,Integer.parseInt(data[0]));
+    }
+    private void resendExperienceBarLater(Player p,long delayTicks){
+        UUID id=p.getUniqueId();
+        Bukkit.getScheduler().runTaskLater(plugin,()->{
+            if(!p.isOnline())return;
+            var cached=profiles.get(id);
+            if(cached!=null)applyExperienceBar(p,cached);
+            else refresh(p,null);
+        },delayTicks);
+    }
     void refresh(Player p,Runnable done){
         UUID id=p.getUniqueId();String uid=id.toString();
-        async(p,db.tx(c->{
-            var data=Arrays.copyOf(profile(c,uid),9);
+        CompletionStage<String[]> task=db.tx(c->{
+            var data=Arrays.copyOf(profile(c,uid),10);
             var guild=group(c,uid,"guild",false);
             data[4]=groups.suffix(guild);
             if(guild!=null){data[5]=guild[11];data[6]=guild[2];}
             data[7]=setting(c,uid,5)?"忙碌":"在线";
+            data[9]=RankGate.membershipExpiry(c,uid);
             data[8]=one(c,"SELECT COUNT(*) FROM cct_members a JOIN cct_members b ON b.gid=a.gid WHERE a.kind='party' AND a.uid=? AND a.role<>'pending' AND b.role<>'pending'",uid);
             return data;
-        }),data->{
+        });
+        Consumer<String[]> apply=data->{
             profiles.put(id,data);temporary.put(id,data[3]);tags.put(id,data[4]);
             summaries.put(id,new Summary(data[0],data[1],Objects.requireNonNullElse(data[5],"无"),
-                Objects.requireNonNullElse(data[6],"0"),data[7],data[8]));
+                Objects.requireNonNullElse(data[6],"0"),data[7],data[8],data[9]));
             if(lobby){
-                float goal=Float.parseFloat(data[2]);
-                p.sendExperienceChange(goal>0?Math.min(1,Float.parseFloat(data[1])/goal):0,Integer.parseInt(data[0]));
+                applyExperienceBar(p,data);
+                resendExperienceBarLater(p,10L);
+                resendExperienceBarLater(p,40L);
             }
             if(done!=null)done.run();
-        });
+        };
+        if(done==null)asyncSilent(p,task,apply);
+        else async(p,task,apply);
     }
     void guildCreator(Player player,Runnable proceed){
         async(player,db.tx(c->RankGate.active(c,player.getUniqueId())),rank->{
@@ -228,6 +306,24 @@ final class CommunityMenus implements Listener {
     static String progress(String[] data){
         long goal=Long.parseLong(data[2]),xp=Long.parseLong(data[1]);
         return goal>0?"距下一级还需 &6"+Math.max(0L,goal-xp)+" &7经验":"当前经验 &6"+xp;
+    }
+    static String guildBar(int level,long totalXp){
+        int clamped=Math.clamp(level,1,ProgressionFormula.GUILD_MAX_LEVEL);
+        if(clamped>=ProgressionFormula.GUILD_MAX_LEVEL){
+            return "&8[&a"+"■".repeat(16)+"&8] &b"+totalXp+" &7(已满级)";
+        }
+        long floor=ProgressionFormula.guildXpForLevel(clamped);
+        long next=ProgressionFormula.guildXpForLevel(clamped+1);
+        long span=Math.max(1L,next-floor);
+        long inLvl=Math.max(0L,totalXp-floor);
+        int filled=Math.clamp(inLvl*16/span,0,16);
+        return "&8[&a"+"■".repeat(filled)+"&7"+"■".repeat(16-filled)+"&8] &b"+totalXp+" &7/ &b"+next;
+    }
+    static String guildProgress(int level,long totalXp){
+        int clamped=Math.clamp(level,1,ProgressionFormula.GUILD_MAX_LEVEL);
+        if(clamped>=ProgressionFormula.GUILD_MAX_LEVEL)return "已达到最高公会等级";
+        long next=ProgressionFormula.guildXpForLevel(clamped+1);
+        return "距下一级还需 &6"+Math.max(0L,next-totalXp)+" &7经验";
     }
 
     record Prompt(org.bukkit.inventory.view.AnvilView view,Consumer<String> submit){}
@@ -296,21 +392,32 @@ final class CommunityMenus implements Listener {
         if(prefix.isBlank())prefix=RankGate.label(rank);
         return prefix+(prefix.replaceAll("(?i)&[0-9a-fklmnorx]","").isBlank()?"":" ")+name;
     }
+    String coloredName(String name,String rank,String exclusive){
+        String prefix=exclusive==null?titles.prefixLegacy(rank).strip():exclusive.strip().replace('§','&');
+        if(prefix.isBlank())prefix=RankGate.label(rank);
+        return SocialChat.coloredId(name,prefix);
+    }
     void socialMessage(Player player,String raw){
         if(raw.startsWith("@travel|")){
             String[] parts=raw.split("[|]",-1);
             if(parts.length!=4)return;
             String from=server(parts[2]),to=server(parts[3]);
             async(player,db.tx(c->SocialDirectory.read(c,List.of(parts[1])).get(parts[1])),profile->{
-                if(profile!=null)player.sendMessage(text("&9派对 > "+ranked(profile.name(),profile.rank(),profile.exclusive())
-                    +" &e从 &b"+from+" &e切换到了 &b"+to+"&e。"));
+                if(profile!=null)player.sendMessage(text("&9派对 > "+coloredName(profile.name(),profile.rank(),profile.exclusive())
+                    +" &e从 &b"+from+" &e切换到了 &b"+to+"&e."));
             });
+            return;
+        }
+        if (raw.startsWith("!guild") || raw.startsWith("!party")) {
+            var directory = network == null || network.mentions == null
+                ? PaperNetworkMentions.Directory.EMPTY : network.mentions.snapshot();
+            player.sendMessage(SocialChat.channel(raw, directory));
             return;
         }
         String name=SocialChat.actor(raw);
         if(name.isEmpty()){player.sendMessage(SocialChat.message(raw));return;}
         async(player,db.tx(c->SocialDirectory.read(c,List.of(name)).get(name)),profile->
-            player.sendMessage(SocialChat.message(raw,profile==null?null:text(ranked(profile.name(),profile.rank(),profile.exclusive())))));
+            player.sendMessage(SocialChat.message(raw,profile==null?null:text(coloredName(profile.name(),profile.rank(),profile.exclusive())))));
     }
     List<String[]> decorate(List<String[]> rows){
         var out=new ArrayList<String[]>();
@@ -382,7 +489,8 @@ final class CommunityMenus implements Listener {
             WHERE p.player_uuid=UUID_TO_BIN(?)
             """,other);
         check(!found.isEmpty(),"找不到该玩家");
-        var row=Arrays.copyOf(found.getFirst(),11);
+        var row=Arrays.copyOf(found.getFirst(),12);
+        row[11]=RankGate.membershipExpiry(c,other);
         row[10]=RankGate.active(c,UUID.fromString(other));
         var profile=SocialDirectory.read(c,List.of(row[1])).get(row[1]);
         row[8]=Boolean.toString(profile.busy());row[9]=profile.age();row[7]=profile.exclusive();row[6]=profile.rank();row[3]=Objects.requireNonNullElse(profile.server(),"离线");
@@ -401,16 +509,19 @@ final class CommunityMenus implements Listener {
             JOIN cct_players p ON p.player_uuid=UUID_TO_BIN(chief.uid)
             WHERE g.kind='guild' AND g.name=? AND g.mode<>'pending' AND g.closing IS NULL
             """,uid,guild);
-        check(!data.isEmpty(),"未找到公会。");return data.getFirst();
+        check(!data.isEmpty(),"未找到公会.");return data.getFirst();
     }
     void guildInfo(Player viewer,String name){
         String uid=viewer.getUniqueId().toString();
         async(viewer,db.tx(c->guildCard(c,uid,name)),r->{
             Page g=social(viewer,"公会资料",3);
             String mode=switch(r[4]){case "open"->"自由加入";case "apply"->"申请加入";default->"仅限邀请";};
+            int gLvl=Integer.parseInt(r[1]);
+            long gXp=Long.parseLong(r[2]);
             g.inv.setItem(22,SocialNav.item(Material.SHIELD,"&b"+r[0],"会长： &b"+r[6],
-                "公会等级： &6"+r[1],"累计经验： &b"+r[2],"公会简称： &e"+(r[3].isBlank()?"无":"["+r[3]+"]"),
-                "公会人数： &b"+r[7]+" &7/ "+groups.caps.get(Integer.parseInt(r[1])-1),"在线人数： &a"+r[8],"加入方式： &e"+mode));
+                "公会等级： &6"+gLvl,guildBar(gLvl,gXp),guildProgress(gLvl,gXp),
+                "公会简称： &e"+(r[3].isBlank()?"无":"["+r[3]+"]"),
+                "公会人数： &b"+r[7]+" &7/ "+groups.caps.get(gLvl-1),"在线人数： &a"+r[8],"加入方式： &e"+mode));
             if(r[10].equals(r[9]))g.cmd(31,Material.BOOK,"查看成员","guild");
             else if(r[9]==null&&yes(r[5])&&!r[4].equals("invite"))g.cmd(31,Material.LIME_DYE,mode,"guild join "+r[0]);
             g.cmd(49,Material.ARROW,"返回公会菜单","guild");g.show();
@@ -421,7 +532,8 @@ final class CommunityMenus implements Listener {
         List<String> lore=new ArrayList<>(List.of("CCTStudio 等级： &6"+data[2],"在线状态： "+status,
             "公会： &b"+Objects.requireNonNullElse(data[4],"无")));
         String tier=SocialDirectory.highest(data[10],titles.memberRank(UUID.fromString(data[0])));
-        lore.add("会员： "+("default".equals(tier)?"&7无":RankGate.label(tier)));
+        lore.add("Rank： "+titles.rankLabel(tier));
+        lore.add("会员到期： &f"+data[11]);
         if(data[3].equals("离线")&&data[9]!=null)lore.add("最后一次上线： &b"+data[9]);
         if(Set.of("已申请","待处理申请").contains(role))
             lore.add("好友申请： &e"+(role.equals("已申请")?"等待对方接受":"等待你处理"));
@@ -435,15 +547,98 @@ final class CommunityMenus implements Listener {
         if(!g.p.getUniqueId().toString().equalsIgnoreCase(data[0])
                 && Bukkit.getPluginManager().isPluginEnabled("PlayerReport")
                 && data[1]!=null && !data[1].isBlank() && data[1].chars().noneMatch(Character::isWhitespace)){
-            g.put(18,Material.BELL,"&c举报玩家",()->{
-                if(!g.p.performCommand("playerreport:report "+data[1]))
-                    g.p.sendMessage(text("&c暂时无法打开举报菜单。"));
-            },"玩家： "+display,"","&e点击选择举报原因！");
+            UUID targetId=UUID.fromString(data[0]);
+            String targetName=data[1];
+            g.put(18,Material.BELL,"&c举报玩家",()->reportMenu(g.p,targetId,targetName,display),
+                "玩家： "+display,"","&e点击选择举报原因！");
         }
         var icon=SocialNav.item(Material.PLAYER_HEAD,display,lore.toArray(String[]::new));
         g.inv.setItem(22,icon);heads.load(g.p,g.inv,22,UUID.fromString(data[0]),data[1]);
     }
+    static List<String> defaultReportReasons(){
+        return List.of("作弊/外挂","恶意刷屏","辱骂/骚扰","恶意破坏","利用漏洞","不当建筑/内容","其他问题");
+    }
+    static String sanitizeReportReason(String raw){
+        if(raw==null)return "";
+        String cleaned=raw.replaceAll("[\\p{Cntrl}]+"," ").replaceAll("\\s+"," ").strip();
+        return cleaned.length()>80?cleaned.substring(0,80).strip():cleaned;
+    }
+    static Material reportReasonIcon(String reason){
+        if(reason.contains("作弊")||reason.contains("外挂"))return Material.IRON_SWORD;
+        if(reason.contains("刷屏"))return Material.PAPER;
+        if(reason.contains("辱骂")||reason.contains("骚扰"))return Material.WRITABLE_BOOK;
+        if(reason.contains("破坏"))return Material.TNT;
+        if(reason.contains("漏洞"))return Material.REDSTONE;
+        if(reason.contains("建筑")||reason.contains("内容"))return Material.BRICKS;
+        return Material.BELL;
+    }
+    void reportMenu(Player p,UUID targetId,String targetName,String display){
+        var reportPlugin=Bukkit.getPluginManager().getPlugin("PlayerReport");
+        if(reportPlugin==null||!reportPlugin.isEnabled()){
+            p.sendMessage(text("&c举报功能暂不可用."));
+            return;
+        }
+        List<String> configured=reportPlugin.getConfig().getStringList("reporting.predefinedReasons").stream()
+            .map(CommunityMenus::sanitizeReportReason).filter(s->!s.isEmpty()).toList();
+        List<String> reasons=configured.isEmpty()?defaultReportReasons():configured;
+        String mode=Objects.requireNonNullElse(reportPlugin.getConfig().getString("reporting.reasonMode"),"BOTH").trim();
+        boolean allowCustom=!"PREDEFINED".equalsIgnoreCase(mode);
+        int limit=allowCustom?14:15;
+        List<String> visible=reasons.size()>limit?reasons.subList(0,limit):reasons;
+        int total=visible.size()+(allowCustom?1:0);
+        int[] slots=shopSlots(new int[total]);
+        Page g=new Page(p,"举报玩家");
+        var head=SocialNav.item(Material.PLAYER_HEAD,display,"&7请选择举报原因","","&7选定后将进入提交确认");
+        g.inv.setItem(4,head);heads.load(p,g.inv,4,targetId,targetName);
+        for(int i=0;i<visible.size();i++){
+            String reason=visible.get(i);
+            g.put(slots[i],reportReasonIcon(reason),"&e"+reason,
+                ()->reportConfirm(p,targetId,targetName,display,reason),
+                "举报对象： "+display,"","&e点击选择此原因！");
+        }
+        if(allowCustom){
+            g.put(slots[visible.size()],Material.OAK_SIGN,"&b自定义原因",
+                ()->input(p,"输入举报原因",raw->{
+                    String cleaned=sanitizeReportReason(raw);
+                    if(cleaned.isEmpty()){
+                        p.sendMessage(text("&e请输入有效的举报原因."));
+                        return;
+                    }
+                    reportConfirm(p,targetId,targetName,display,cleaned);
+                }),
+                "输入具体的举报说明","","&e点击输入原因！");
+        }
+        g.cmd(49,Material.ARROW,"返回玩家资料","friends view "+targetName);
+        g.show();
+    }
+    void reportConfirm(Player p,UUID targetId,String targetName,String display,String reason){
+        Page g=new Page(p,"确认举报");
+        var head=SocialNav.item(Material.PLAYER_HEAD,display,
+            "举报原因： &e"+reason,"","&7提交后将由工作人员审核处理");
+        g.inv.setItem(22,head);heads.load(p,g.inv,22,targetId,targetName);
+        g.put(21,Material.LIME_CONCRETE,"&a确认提交",()->{
+            if(!p.performCommand("playerreport:report "+targetName+" "+reason)){
+                p.sendMessage(text("&c暂时无法提交举报，请稍后重试."));
+            }
+        },"举报对象： "+display,"举报原因： &e"+reason,"","&e点击确认提交！");
+        g.put(23,Material.RED_CONCRETE,"&c取消",()->reportMenu(p,targetId,targetName,display),
+            "返回重新选择举报原因");
+        g.put(49,Material.ARROW,"返回选择原因",()->reportMenu(p,targetId,targetName,display));
+        g.show();
+    }
     static List<String[]> inviteCandidates(java.sql.Connection c,String uid,String kind)throws java.sql.SQLException{
+        if("guild".equals(kind)){
+            String myGid=one(c,"SELECT gid FROM cct_members WHERE uid=? AND kind='guild' AND role<>'pending'",uid);
+            return SocialDirectory.enrich(c,rows(c,"""
+                SELECT p.current_name,'好友',CONCAT('friends view ',p.current_name),BIN_TO_UUID(p.player_uuid)
+                FROM cct_friends f JOIN cct_players p ON p.player_uuid=UUID_TO_BIN(IF(f.a=?,f.b,f.a))
+                WHERE (f.a=? OR f.b=?) AND f.state='friends'
+                  AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM cct_members m WHERE m.uid=BIN_TO_UUID(p.player_uuid) AND m.kind='guild' AND m.gid=?))
+                  AND NOT EXISTS(SELECT 1 FROM cct_social_notes n WHERE n.blocked AND
+                      ((n.uid=f.a AND n.other_id=f.b) OR (n.uid=f.b AND n.other_id=f.a)))
+                ORDER BY p.current_name
+                """,uid,uid,uid,myGid,myGid));
+        }
         return SocialDirectory.enrich(c,rows(c,"""
             SELECT p.current_name,'好友',CONCAT('friends view ',p.current_name),BIN_TO_UUID(p.player_uuid)
             FROM cct_friends f JOIN cct_players p ON p.player_uuid=UUID_TO_BIN(IF(f.a=?,f.b,f.a))
@@ -491,7 +686,7 @@ final class CommunityMenus implements Listener {
         }else{
             g.cmd(20,Material.NETHER_STAR,"切换特别关注","friends favorite "+name,name);
             g.ask(21,Material.NAME_TAG,"设置备注","friends note "+name,"备注");
-            if(guildInvite&&card[4]==null)g.cmd(25,Material.BEACON,"邀请加入公会","guild invite "+name,name);
+            if(guildInvite)g.cmd(25,Material.BEACON,"邀请加入公会","guild invite "+name,name);
             g.cmd(31,Material.FIREWORK_ROCKET,"邀请组队","party invite "+name,name);
             g.cmd(23,Material.ENDER_PEARL,"前往好友所在子服","friends jump "+name,name);
             g.cmd(24,Material.PAPER,"清除备注","friends note "+name,name);
@@ -538,6 +733,28 @@ final class CommunityMenus implements Listener {
             g.p.closeInventory();action.run();
         });
     }
+    @EventHandler public void onWorldLoad(org.bukkit.event.world.WorldLoadEvent e){
+        if(lobby)disableLocatorBar(e.getWorld());
+    }
+    @SuppressWarnings("unchecked")
+    private static void disableLocatorBar(org.bukkit.World world){
+        if(world==null)return;
+        try{
+            org.bukkit.GameRule<Boolean> rule=null;
+            try{
+                Object field=org.bukkit.GameRule.class.getField("LOCATOR_BAR").get(null);
+                if(field instanceof org.bukkit.GameRule<?> gr)rule=(org.bukkit.GameRule<Boolean>)gr;
+            }catch(ReflectiveOperationException ignored){}
+            if(rule==null){
+                org.bukkit.GameRule<?> byName=org.bukkit.GameRule.getByName("locator_bar");
+                if(byName==null)byName=org.bukkit.GameRule.getByName("locatorBar");
+                if(byName!=null&&byName.getType()==Boolean.class)rule=(org.bukkit.GameRule<Boolean>)byName;
+            }
+            if(rule!=null&&!Boolean.FALSE.equals(world.getGameRuleValue(rule))){
+                world.setGameRule(rule,Boolean.FALSE);
+            }
+        }catch(Throwable ignored){}
+    }
     @EventHandler public void drag(InventoryDragEvent e){
         if(e.getView().getTopInventory().getHolder(false) instanceof Page||prompts.containsKey(e.getWhoClicked().getUniqueId()))e.setCancelled(true);
     }
@@ -545,8 +762,20 @@ final class CommunityMenus implements Listener {
         Page g=new Page(p,"确认购买");
         g.storePage=true;
         var version=config;
-        g.put(21,Material.LIME_CONCRETE,"确认 · "+label,()->async(p,db.buy(item,()->version==config),s->{p.sendMessage(text("&e"+s));refresh(p,null);if(Set.of("PREFIX","SUFFIX").contains(item.type()))plugin.refreshTitles(p.getUniqueId());}),
-            "价格： &e"+item.price()+" 点券",item.temp()?"&a支持限时点券":"仅限普通点券",item.requiredRank().equals("default")?"":"需要： "+RankGate.label(item.requiredRank()));
+        var lore=new ArrayList<String>();
+        lore.add("价格： &e"+item.price()+" 点券");
+        lore.add(item.temp()?"&a支持限时点券":"仅限普通点券");
+        if(item.weeklyGroup()!=null&&item.weeklyLimit()>0)lore.add("周限购： 每周最多 &e"+item.weeklyLimit()+" &7（本次占 "+item.weeklyUnits()+"）");
+        if(Set.of("MYSTERY_BOX","MYSTERY_DUST").contains(item.type()))lore.add("&b购买后在大厅直接自动发放到账，无需手动领取");
+        if("MYSTERY_BOX".equals(item.type()))lore.add("&7由大厅随机生成，可能重复，重复时按品质返还神秘之尘");
+        if(!item.requiredRank().equals("default"))lore.add("需要： "+RankGate.label(item.requiredRank()));
+        g.put(21,Material.LIME_CONCRETE,"确认 · "+label,()->async(p,db.buy(item,()->version==config),s->{
+            p.sendMessage(text("&e"+s));
+            refresh(p,null);
+            if(Set.of("PREFIX","SUFFIX").contains(item.type()))plugin.refreshTitles(p.getUniqueId());
+            if(mailed(item)&&mailbox!=null)mailbox.triggerPoll();
+        }),
+            lore.toArray(String[]::new));
         g.put(23,Material.RED_CONCRETE,"取消",p::closeInventory);g.show();
     }
     Material icon(String base) {
@@ -607,16 +836,27 @@ final class CommunityMenus implements Listener {
             Material icon=icon(base);
             if(home){
                 boolean vip="membership".equals(config.getString(base+"action"));
-                long num=keys(base+"products").stream().filter(k->config.getBoolean(base+"products."+k+".enabled",true)).count();
                 g.put(slot,icon,"&6"+label,()->{if(vip)p.performCommand("cct vip");else store(p,id,0);},
-                    config.getString(base+"description",vip?"查看会员权益、开通或续费":"可选商品： &b"+num+" &7件"),"","&e点击进入！");
+                    config.getString(base+"description",vip?"查看会员权益、开通或续费":"点击浏览专区商品"),"","&e点击进入！");
             }else{
-                var item=new Purchase(UUID.randomUUID(),p.getUniqueId(),section+"."+id,config.getInt(base+"price"),
-                    config.getBoolean(base+"allow-temporary"),config.getString(base+"type",""),config.getString(base+"value",""),requiredRank(base));
+                boolean allowTemp=config.getBoolean(base+"allow-temporary");
+                String policy=config.getString(base+"payment-policy",allowTemp?POLICY_ALLOW_TEMPORARY:POLICY_STANDARD);
+                var item=new Purchase(
+                    UUID.randomUUID(),p.getUniqueId(),section+"."+id,config.getInt(base+"price"),
+                    allowTemp,config.getString(base+"type",""),config.getString(base+"value",""),requiredRank(base),
+                    config.getString(base+"box-type",null),policy,
+                    config.getString(base+"weekly-group",null),config.getInt(base+"weekly-limit",0),
+                    config.getInt(base+"weekly-units",1),progression.ruleVersion,null
+                );
                 if(mailed(item)&&!item.value().matches("[1-9][0-9]{0,6}"))continue;
                 var lore=new ArrayList<String>();
                 lore.add(mailed(item)?reward(item).display():item.type().equals("SUFFIX")?"后缀预览： &f"+p.getName()+" "+item.value():"前缀预览： "+item.value()+" "+p.getName());
-                lore.add("");lore.add("价格： &6"+item.price()+" 点券");lore.add(item.temp()?"&a支持限时点券":"仅限普通点券");
+                if("MYSTERY_BOX".equals(item.type()))lore.add("&7内含大厅随机装扮，重复时按品质返还神秘之尘");
+                if(Set.of("MYSTERY_BOX","MYSTERY_DUST").contains(item.type()))lore.add("&b购买后在大厅直接自动到账");
+                lore.add("");
+                lore.add("价格： &6"+item.price()+" 点券");
+                lore.add(item.temp()?"&a支持限时点券":"仅限普通点券");
+                if(item.weeklyGroup()!=null&&item.weeklyLimit()>0)lore.add("每周限购： &e"+item.weeklyLimit());
                 if(!item.requiredRank().equals("default"))lore.add("需要： "+RankGate.label(item.requiredRank()));
                 lore.add("");lore.add("&e点击查看购买详情！");
                 g.put(slot,icon,label,()->confirm(p,label,item),lore.toArray(String[]::new));
@@ -692,9 +932,6 @@ final class CommunityMenus implements Listener {
         e.setMessage((plot?"/plot":"/cctsystem:party")+e.getMessage().substring(parts[0].length()));
     }
     boolean handle(Player p,String[] raw){
-        if(duels!=null&&raw.length>=2&&raw[0].equalsIgnoreCase("party")&&DuelParty.isFightCommand(raw[1])){
-            duels.fight(p,raw);return true;
-        }
         String[] args=SocialRows.normalize(raw);
         if(args.length==0)return false;
         String kind=args[0].toLowerCase(Locale.ROOT),uid=p.getUniqueId().toString();
@@ -717,19 +954,20 @@ final class CommunityMenus implements Listener {
                 kind.equals("guild")?"公会将在 24 小时后解散":"派对将立即解散");return true;
         }
         if(kind.equals("guild")&&Set.of("setlevel","givecoins","givexp").contains(op)&&p.hasPermission("cctsystem.community.admin")){
-            if(args.length!=4||!args[3].matches("[1-9][0-9]{0,6}")){p.sendMessage(text("&e请输入公会名和数量。"));return true;}
+            if(args.length!=4||!args[3].matches("[1-9][0-9]{0,6}")){p.sendMessage(text("&e请输入公会名和数量."));return true;}
             int n=Integer.parseInt(args[3]);
             result(p,db.tx(c->{
                 String gid=one(c,"SELECT id FROM cct_groups WHERE kind='guild' AND name=? AND mode<>'pending' FOR UPDATE",args[2]);
                 check(gid!=null,"未找到公会");
                 if(op.equals("setlevel")){
-                    check(n<=10,"等级范围为 1 至 10");
-                    check(Integer.parseInt(one(c,"SELECT COUNT(*) FROM cct_members WHERE gid=?",gid))<=groups.caps.get(n-1),"当前人数超过目标上限");
-                    update(c,"UPDATE cct_groups SET lvl=? WHERE id=?",n,gid);
-                }else if(op.equals("givexp"))update(c,"UPDATE cct_groups SET guild_xp=guild_xp+? WHERE id=?",n,gid);
-                else update(c,"UPDATE cct_groups SET coins=coins+? WHERE id=?",n,gid);
+                    GuildProgressionService.adminSetGuildLevel(c,gid,n,uid);
+                }else if(op.equals("givexp")){
+                    GuildProgressionService.applyGuildReward(c,gid,"admin-xp:"+UUID.randomUUID(),n,0,uid,"ADMIN_XP","givexp "+n);
+                }else{
+                    GuildProgressionService.applyGuildReward(c,gid,"admin-coins:"+UUID.randomUUID(),0,n,uid,"ADMIN_COINS","givecoins "+n);
+                }
                 update(c,"INSERT INTO cct_group_log(gid,uid,action) VALUES(?,?,?)",gid,uid,op+" "+n);
-                return "公会已更新。";
+                return "公会已更新.";
             }));
         }else if(kind.equals("level")&&op.isEmpty()){
             refresh(p,()->{
@@ -744,16 +982,26 @@ final class CommunityMenus implements Listener {
             else if(p.hasPermission("cctsystem.community.admin")||p.hasPermission("cctsystem.admin"))TicketCommands.admin(this,p,args);
             else p.sendMessage(text("&c没有权限"));
         }else if(kind.equals("level")){
-            if(op.equals("give")&&p.hasPermission("cctsystem.community.admin")){
+            if((op.equals("give")||op.equals("set"))&&p.hasPermission("cctsystem.community.admin")){
                 try{
-                    int n=Integer.parseInt(args[3]),days=Integer.parseInt(args[4]);
-                    if(n<1||days<1)throw new NumberFormatException();
+                    int targetLvl=Integer.parseInt(args[3]);
+                    long xpInLvl=args.length>=5&&op.equals("set")?Long.parseLong(args[4]):0L;
+                    if(targetLvl<1)throw new NumberFormatException();
                     result(p,db.tx(c->{
                         String id=lookup(c,args[2]);
-                        update(c,"INSERT INTO cct_levels(uid,lvl,xp,goal) VALUES(?,?,0,?) ON DUPLICATE KEY UPDATE lvl=?,xp=0,goal=?",id,n,days,n,days);
-                        return "已更新。";
+                        var mut=ProgressionEngine.adminSetLevel(c,progression,id,targetLvl,xpInLvl,p.getName());
+                        return "已将 "+args[2]+" 更新至 Lv."+mut.newLevel()+"（总经验 "+mut.totalXpAfter()+"）.";
                     }));
-                }catch(IndexOutOfBoundsException|NumberFormatException e){p.sendMessage(text("&e请输入玩家、等级和经验目标。"));}
+                }catch(IndexOutOfBoundsException|NumberFormatException e){p.sendMessage(text("&e用法：/cct level give <玩家> <等级> 或 /cct level addxp <玩家> <经验>"));}
+            }else if(op.equals("addxp")&&p.hasPermission("cctsystem.community.admin")){
+                try{
+                    long delta=Long.parseLong(args[3]);
+                    result(p,db.tx(c->{
+                        String id=lookup(c,args[2]);
+                        var mut=ProgressionEngine.adminAddXp(c,progression,id,delta,p.getName());
+                        return "已调整 "+args[2]+" 经验 "+delta+"，当前 Lv."+mut.newLevel()+"（总经验 "+mut.totalXpAfter()+"）.";
+                    }));
+                }catch(IndexOutOfBoundsException|NumberFormatException e){p.sendMessage(text("&e用法：/cct level addxp <玩家> <经验变动量>"));}
             }else p.sendMessage(text("&c没有权限"));
         }else if(kind.equals("friends")){
             if(op.equals("notifications"))result(p,db.tx(c->groups.friend(c,uid,"setting","101")));
@@ -799,15 +1047,21 @@ final class CommunityMenus implements Listener {
         }else if(kind.equals("guild")&&op.equals("info")){
             guildInfo(p,value);
         }else if(kind.equals("guild")&&op.equals("create")){
-            if(!value.matches("[一-鿿a-zA-Z0-9_]{2,16}"))p.sendMessage(text("&e请输入 2 至 16 字公会名，可使用中文、英文、数字和下划线。"));
-            else guildCreator(p,()->confirm(p,"创建公会 &b"+value,new Purchase(UUID.randomUUID(),p.getUniqueId(),"guild.create",config.getInt("guild.price",50),false,"guild",value)));
+            int createPrice = guildCreatePrice();
+            if(createPrice <= 0)p.sendMessage(text("&c公会创建价格未配置，请联系管理员."));
+            else if(!value.matches(CommunityGroups.GUILD_NAME_REGEX))p.sendMessage(text("&e请输入 2 至 16 字公会名，仅限中文、英文和数字，不能包含任何符号."));
+            else guildCreator(p,()->confirm(p,"创建公会 &b"+value,new Purchase(UUID.randomUUID(),p.getUniqueId(),"guild.create",createPrice,false,"guild",value)));
+        }else if(kind.equals("guild")&&op.equals("rename")&&value.isBlank()){
+            input(p,"输入新公会名",v->p.performCommand("cct guild rename "+v));
+        }else if(kind.equals("guild")&&op.equals("tag")&&value.isBlank()){
+            input(p,"输入纯英文简称",v->p.performCommand("cct guild tag "+v));
         }else if(op.equals("chat"))network.chat(p,kind,value);
         else if(kind.equals("guild")&&op.equals("motd")&&value.isBlank())async(p,db.tx(c->{
             var info=group(c,uid,kind,false);check(info!=null,"尚未加入公会");return info;
         }),info->welcome(p,info));
         else if(op.equals("settings"))async(p,db.tx(c->{var t=group(c,uid,kind,false);check(t!=null,"尚未加入");return t;}),t->settings(p,kind,t));
         else if(op.isEmpty()||op.equals("members"))async(p,db.tx(c->team(c,uid,kind)),t->groupMenu(p,kind,new Team(t.info(),decorate(t.members())),0,false,""));
-        else if(kind.equals("guild")&&op.equals("top"))p.sendMessage(text("&e请前往生存主城查看公会排行榜。"));
+        else if(kind.equals("guild")&&op.equals("top"))p.sendMessage(text("&e请前往生存主城查看公会排行榜."));
         else if(op.equals("roster"))async(p,db.tx(c->team(c,uid,kind)),t->p.sendMessage(SocialChat.roster(kind,decorate(t.members()),value)));
         else if(kind.equals("guild")&&op.equals("browse"))async(p,db.tx(c->rows(c,"SELECT name,CONCAT('等级 ',lvl,'  ',notice),CONCAT('guild join ',name) FROM cct_groups WHERE listed=1 AND kind='guild' AND closing IS NULL AND mode IN ('open','apply') ORDER BY name")),data->list(p,"公开公会",data,0));
         else if(Set.of("members","requests","invites","log").contains(op)){
@@ -850,13 +1104,22 @@ final class CommunityMenus implements Listener {
         Page g=social(p,label,guild?3:2);
         if(guild){
             g.cmd(19,Material.PAINTING,"公开公会","guild browse","按名称浏览可加入的公会","","&e点击查看！");
-            g.put(22,Material.BREWING_STAND,"公会等级",()->levels(p,team),
-                team==null?"了解各级解锁内容":"当前等级： &6"+team[2],team==null?"":"累计经验： &b"+team[13],"&e点击查看等级奖励！");
+            if(team==null){
+                g.put(22,Material.BREWING_STAND,"公会等级",()->levels(p,null),"了解各级解锁内容","","&e点击查看等级奖励！");
+            }else{
+                int gLvl=Integer.parseInt(team[2]);
+                long gXp=Long.parseLong(team[13]);
+                g.put(22,Material.BREWING_STAND,"公会等级",()->levels(p,team),
+                    "当前等级： &6"+gLvl,guildBar(gLvl,gXp),guildProgress(gLvl,gXp),"","&e点击查看等级奖励！");
+            }
         }
         if(team==null){
             g.cmd(18,Material.WRITABLE_BOOK,"收到的邀请",kind+" invites","&e点击查看！");
-            if(guild)g.put(30,Material.BEACON,"创建公会",()->guildCreator(p,()->input(p,"输入公会名",v->p.performCommand("cct guild create "+v))),
-                "名称可使用中文、字母、数字和下划线","创建费用： &6"+config.getInt("guild.price",50)+" 点券","仅限普通点券","&7需要： "+RankGate.label(GUILD_RANK),"","&e点击命名！");
+            if(guild){
+                int createPrice = guildCreatePrice();
+                g.put(30,Material.BEACON,"创建公会",()->guildCreator(p,()->input(p,"输入公会名",v->p.performCommand("cct guild create "+v))),
+                    "名称仅限中文、字母和数字（不可含符号）","创建费用： &6"+(createPrice>0?createPrice+" 点券":"未配置"),"仅限普通点券","&7需要： "+RankGate.label(GUILD_RANK),"","&e点击命名！");
+            }
             else {
                 g.cmd(30,Material.BEACON,"创建派对","party create","&e点击创建！");
                 g.put(22,Material.FIREWORK_ROCKET,"邀请玩家",()->invites(p,kind),"选择好友或输入玩家名");
@@ -872,17 +1135,18 @@ final class CommunityMenus implements Listener {
         g.put(20,Material.COMPARATOR,label+"设置",()->settings(p,kind,team),"管理成员、权限或退出","","&e点击打开！");
         g.cmd(21,Material.ENCHANTED_BOOK,guild?"公会聊天":"派对聊天",kind+" chat","&e点击切换聊天频道！");
         if(guild){
-            g.put(23,Material.DIAMOND,"公会商店",()->styles(p,team),"公会币： &6"+team[7],"&e查看简称样式！");
-            g.put(24,Material.EXPERIENCE_BOTTLE,"公会任务",()->tasks(p,team),"&e查看每日进度！");
+            int gLvl=Integer.parseInt(team[2]);
+            long gXp=Long.parseLong(team[13]);
+            g.put(23,Material.DIAMOND,"公会商店",()->styles(p,team),"公会币： &6"+team[7],"&e浏览公会商店商品！");
+            g.put(24,Material.EXPERIENCE_BOTTLE,"公会任务",()->tasks(p,team),"&e查看每日与每周任务！");
             if(SocialRows.can(team,"approve"))g.cmd(25,Material.PAPER,"入会申请","guild requests","&e点击审核！");
             g.cmd(26,Material.NAME_TAG,yes(team[9])?"取下简称":"佩戴简称","guild wear","简称： &e"+(team[6].isBlank()?"未设置":"["+team[6]+"]"),"公会达到 5 级后开放");
+            g.cmd(27,Material.PAPER,"收到的邀请","guild invites","查看其他公会发来的邀请","","&e点击查看！");
             g.put(31,Material.OAK_SIGN,"&b"+team[11],()->settings(p,kind,team),
-                "等级： &6"+team[2],"累计经验： &b"+team[13],population,"职位： &b"+role(team[1]),"公会币： &6"+team[7],
+                "等级： &6"+gLvl,guildBar(gLvl,gXp),guildProgress(gLvl,gXp),population,"职位： &b"+role(team[1]),"公会币： &6"+team[7],
                 "公告： &f"+(team[5].isBlank()?"暂无公告":team[5]),team[12]==null?"":"&c正在等待解散","&e点击查看设置！");
         }else{
             g.cmd(22,Material.FIREWORK_ROCKET,"我的派对","party",population,"身份： &b"+partyRole(team[1]),"&e点击刷新！");
-            if(duels!=null&&leader)g.cmd(24,Material.DIAMOND_SWORD,"队伍对战","party fight",
-                "邀请同服队员一起对战","可选择分组、大乱斗或机器人对战","","&e点击选择玩法！");
             g.cmd(23,Material.PLAYER_HEAD,"邀请好友","friends","从好友列表选择队友");
         }
         var visible=snapshot.members().stream().filter(r->r[0].toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT)))
@@ -904,10 +1168,10 @@ final class CommunityMenus implements Listener {
         Page g=social(p,"玩家资料",guild?3:2);
         showCard(g,card,guild?role(rank):partyRole(rank));
         if(!p.getName().equalsIgnoreCase(name)){
-            g.cmd(19,Material.WRITABLE_BOOK,"添加好友","friends add "+name,name);
-            if(guild)g.cmd(25,Material.FIREWORK_ROCKET,"邀请组队","party invite "+name,name);
+            g.cmd(20,Material.WRITABLE_BOOK,"添加好友","friends add "+name,name);
+            if(guild)g.cmd(24,Material.FIREWORK_ROCKET,"邀请组队","party invite "+name,name);
             if(!guild){
-                g.cmd(25,Material.ENDER_PEARL,"前往队员所在子服","party jump "+name,name);
+                g.cmd(24,Material.ENDER_PEARL,"前往队员所在子服","party jump "+name,name);
                 g.cmd(31,Material.FIREWORK_ROCKET,"邀请队员来此子服","party summon "+name,"由对方点击接受");
             }
             if(!rank.equals("leader")){
@@ -956,8 +1220,11 @@ final class CommunityMenus implements Listener {
             if(SocialRows.can(team,"notice"))g.ask(21,Material.OAK_SIGN,"编辑公会简介","guild notice","公告内容");
             if(leader){
                 g.cmd(22,Material.BELL,"公开展示","guild public",yes(team[4])?"已公开":"未公开","&e点击切换！");
-                g.ask(23,Material.NAME_TAG,"设置简称","guild tag","公会简称");
+                g.put(23,Material.NAME_TAG,"设置简称",()->input(p,"输入纯英文简称",v->p.performCommand("cct guild tag "+v)),
+                    "2 至 6 位纯英文字母（自动转大写，不可含符号）","每 7 天可修改一次，需公会达到 5 级","","&e点击输入公会简称！");
                 g.put(24,Material.TRIPWIRE_HOOK,"管理员权限",()->permissions(p,team),"&e点击管理！");
+                g.put(25,Material.WRITABLE_BOOK,"修改公会名称",()->input(p,"输入新公会名",v->p.performCommand("cct guild rename "+v)),
+                    "2 至 16 字，仅限中英文与数字（不可含符号）","每 30 天可修改一次","","&e点击输入新公会名称！");
                 int slot=29;
                 for(String mode:List.of("open","apply","invite")){
                     g.cmd(slot,slot==29?Material.LIME_DYE:slot==31?Material.YELLOW_DYE:Material.RED_DYE,
@@ -975,6 +1242,18 @@ final class CommunityMenus implements Listener {
     void tasks(Player p,String[] team){
         async(p,db.tx(c->{
             List<String[]> result=new ArrayList<>();
+            if(progression.guildEnabled&&!progression.legacyGuildTasksEnabled){
+                for(var snap:GuildProgressionService.currentBoard(c,progression,team[0],java.time.Instant.now())){
+                    String tag=snap.periodType().equals("DAY")?"[每日] ":"[每周] ";
+                    String state=snap.frozen()?"&c已冻结":(snap.stagePaid()>0&&(snap.periodType().equals("WEEK")||snap.stagePaid()>=2||snap.templateKey().equals(GuildProgressionService.DAILY_COMMISSION))?"&a已完成":"&e进行中");
+                    result.add(new String[]{
+                        tag+snap.displayName(),
+                        "进度： &b"+snap.progress()+" &7/ &b"+snap.goal()+" · "+state+" &7· 奖励 "+snap.rewardCoins()+" 公会币 / "+snap.rewardXp()+" 经验",
+                        "guild"
+                    });
+                }
+                return result;
+            }
             for(var pair:network.tasks.entrySet()){
                 String progress=one(c,"SELECT progress FROM cct_guild_tasks WHERE gid=? AND task=? AND day_key=?",team[0],pair.getKey(),CommunityNetwork.day());
                 result.add(new String[]{pair.getKey().equals("checkin")?"成员签到":"生存钓鱼",Objects.requireNonNullElse(progress,"0")+" / "+pair.getValue().goal()+" · 奖励 "+pair.getValue().coins()+" 公会币  "+pair.getValue().xp()+" 经验","guild"});
@@ -988,26 +1267,217 @@ final class CommunityMenus implements Listener {
         }g.cmd(49,Material.ARROW,"返回公会","guild");g.show();
     }
     void styles(Player p,String[] team){
-        Page g=social(p,"公会商店",3);int i=19;
-        for(var style:groups.styles.values())g.put(++i,Material.PURPLE_DYE,style.name(),()->{
-            Page confirm=new Page(p,"确认公会样式");
-            confirm.cmd(21,Material.LIME_DYE,"确认选择","guild style "+style.key(),style.name(),"首次购买消耗 "+style.cost()+" 公会币");
-            confirm.cmd(23,Material.RED_DYE,"取消","guild");confirm.show();
-        },
-            "解锁等级： "+style.level(),"价格： "+style.cost()+" 公会币","已购买的样式可免费切换");
-        g.cmd(49,Material.ARROW,"返回公会","guild");g.show();
+        boolean canBuy=SocialRows.canManageGuildShop(team);
+        int guildLvl=Integer.parseInt(team[2]);
+        long coins=Long.parseLong(team[7]);
+        String activeStyle=team[8];
+        async(p,db.tx(c->{
+            Set<String> owned=new HashSet<>();
+            for(var r:rows(c,"SELECT style FROM cct_group_styles WHERE gid=?",team[0]))owned.add(r[0]);
+            return owned;
+        }),owned->{
+            Page g=social(p,"公会商店",3);
+            var list=new ArrayList<>(groups.shopItems.values());
+            for(int idx=0;idx<list.size();idx++){
+                var item=list.get(idx);
+                int curSlot=list.size()<=5?(20+idx+(5-list.size())/2):(idx<7?19+idx:28+(idx-7));
+                boolean isOwned=owned.contains(item.sku());
+                boolean isActive=item.styleItem()&&item.sku().equals(activeStyle);
+                boolean levelOk=guildLvl>=item.level();
+                boolean balanceOk=coins>=item.cost();
+                var lore=new ArrayList<String>();
+                lore.add("&7"+item.description());
+                lore.add("解锁等级： &eLv."+item.level());
+                lore.add("价格： &6"+item.cost()+" 公会币");
+                if(isActive)lore.add("&a状态： 当前使用");
+                else if(isOwned)lore.add("&a状态： 已拥有（切换免费）");
+                else if(!levelOk)lore.add("&c状态： 等级不足");
+                else if(!balanceOk)lore.add("&c状态： 余额不足（当前 "+coins+" 公会币）");
+                else lore.add("&e状态： 可购买");
+                lore.add("");
+                lore.add(canBuy?(isOwned?"&e点击免费切换！":"&e点击查看购买确认！"):"&7仅会长或副会长可购买");
+                Material mat=switch(item.sku()){
+                    case "aqua"->Material.CYAN_DYE;
+                    case "gold"->Material.ORANGE_DYE;
+                    case "bold"->Material.WHITE_DYE;
+                    case "purple"->Material.PURPLE_DYE;
+                    case "ruby"->Material.RED_DYE;
+                    default->Material.PURPLE_DYE;
+                };
+                g.put(curSlot,mat,"&6"+item.name(),()->{
+                    if(!canBuy){
+                        p.sendMessage(text("&e仅会长或副会长可购买或切换公会商店商品."));
+                        return;
+                    }
+                    Page confirm=new Page(p,isOwned?"确认切换":"确认购买");
+                    long after=isOwned?coins:Math.max(0L,coins-item.cost());
+                    String cmd=isOwned?"guild equip "+item.sku():"guild style "+item.sku()+" "+item.cost();
+                    confirm.cmd(21,Material.LIME_CONCRETE,isOwned?"确认切换":"确认购买",cmd,
+                        "商品： &f"+item.name(),
+                        "价格： &6"+(isOwned?0:item.cost())+" 公会币",
+                        "扣后预计余额： &e"+after+" 公会币",
+                        "生效范围： &b全公会成员生效");
+                    confirm.cmd(23,Material.RED_CONCRETE,"取消","guild");
+                    confirm.show();
+                },lore.toArray(String[]::new));
+            }
+            g.cmd(49,Material.ARROW,"返回公会","guild");
+            g.show();
+        });
     }
     void levels(Player p,String[] team){
         Page g=social(p,"公会等级",3);
         int current=team==null?0:Integer.parseInt(team[2]);
+        long currentXp=team==null?0L:Long.parseLong(team[13]);
         for(int i=1;i<=10;i++){
             int lvl=i;
-            String unlock=groups.styles.values().stream().filter(v->v.level()==lvl).map(Style::name)
+            String unlock=groups.shopItems.values().stream().filter(v->v.level()==lvl).map(CommunityGroups.ShopItem::name)
                 .collect(java.util.stream.Collectors.joining("、"));
+            var lore=new ArrayList<String>();
+            lore.add("所需累计经验： &b"+ProgressionFormula.guildXpForLevel(i));
+            lore.add("人数上限： &e"+groups.caps.get(i-1));
+            if(i==5)lore.add("解锁公会简称与成员佩戴");
+            else if(!unlock.isEmpty())lore.add("开放购买： "+unlock);
+            if(current==i){
+                lore.add(guildBar(current,currentXp));
+                lore.add(guildProgress(current,currentXp));
+                lore.add("&a当前等级");
+            }else if(i<current){
+                lore.add("&a已解锁");
+            }
             g.cmd(i<=5?19+i:23+i,current==i?Material.NETHER_STAR:i<current?Material.LIME_DYE:Material.EXPERIENCE_BOTTLE,
-                "等级 "+i,"guild","人数上限： &e"+groups.caps.get(i-1),i==5?"解锁公会简称":unlock.isEmpty()?"":"开放购买： "+unlock,
-                current==i?"&a当前等级":i<current?"已解锁":"");
+                "等级 "+i,"guild",lore.toArray(String[]::new));
         }
         g.cmd(49,Material.ARROW,"返回公会","guild");g.show();
+    }
+
+    List<String> tabComplete(org.bukkit.command.CommandSender sender, String[] args) {
+        if (args == null || args.length == 0) return List.of();
+        String kind = args[0].toLowerCase(Locale.ROOT);
+        String current = args[args.length - 1] == null ? "" : args[args.length - 1];
+        boolean communityAdmin = sender.hasPermission("cctsystem.community.admin") || sender.hasPermission("cctsystem.admin");
+        if (kind.equals("profile")) {
+            return args.length == 2 ? completeVisiblePlayers(sender, current) : List.of();
+        }
+        if (kind.equals("friends")) {
+            if (args.length == 2) {
+                return filterTab(List.of(
+                    "list", "add", "accept", "deny", "requests", "best", "nickname",
+                    "notifications", "remove", "jump", "block", "unblock", "blocked",
+                    "privacy", "setting", "menu", "help"
+                ), current);
+            }
+            String sub = args[1].toLowerCase(Locale.ROOT);
+            if (args.length == 3) {
+                if (Set.of("add", "accept", "deny", "best", "nickname", "remove", "jump", "block", "unblock", "view").contains(sub)) {
+                    return completeVisiblePlayers(sender, current);
+                }
+                if (sub.equals("setting")) {
+                    return filterTab(List.of("0", "1", "2", "3", "4", "5", "101"), current);
+                }
+            }
+            return List.of();
+        }
+        if (kind.equals("party")) {
+            if (args.length == 2) {
+                var options = new ArrayList<>(List.of(
+                    "invite", "accept", "deny", "list", "chat",
+                    "jump", "summon", "promote", "demote", "transfer", "leader",
+                    "kick", "leave", "disband", "create", "menu", "invites", "settings", "help"
+                ));
+                for (String name : completeVisiblePlayers(sender, current)) {
+                    if (!options.contains(name)) options.add(name);
+                }
+                return filterTab(options, current);
+            }
+            String sub = args[1].toLowerCase(Locale.ROOT);
+            if (args.length == 3 && Set.of(
+                "invite", "accept", "deny", "jump", "summon",
+                "promote", "demote", "transfer", "leader", "kick", "manage"
+            ).contains(sub)) {
+                return completeVisiblePlayers(sender, current);
+            }
+            return List.of();
+        }
+        if (kind.equals("guild")) {
+            if (args.length == 2) {
+                var options = new ArrayList<>(List.of(
+                    "list", "chat", "menu", "create", "info", "browse", "join",
+                    "invite", "accept", "deny", "requests", "approve", "reject", "motd",
+                    "promote", "demote", "kick", "transfer", "rename", "tag",
+                    "wear", "settings", "log", "leave", "disband", "cancel", "invites", "help"
+                ));
+                if (communityAdmin) options.addAll(List.of("setlevel", "givexp", "givecoins"));
+                return filterTab(options, current);
+            }
+            String sub = args[1].toLowerCase(Locale.ROOT);
+            if (args.length == 3) {
+                if (Set.of("invite", "promote", "demote", "kick", "transfer", "approve", "reject", "manage").contains(sub)) {
+                    return completeVisiblePlayers(sender, current);
+                }
+                if (sub.equals("motd")) {
+                    return filterTab(List.of("1", "2", "3", "clear"), current);
+                }
+            }
+            if (args.length == 4 && communityAdmin) {
+                if (sub.equals("setlevel")) return filterTab(List.of("1", "5", "10"), current);
+                if (sub.equals("givexp")) return filterTab(List.of("100", "500", "1000", "5000"), current);
+                if (sub.equals("givecoins")) return filterTab(List.of("10", "50", "100", "500"), current);
+            }
+            return List.of();
+        }
+        if (kind.equals("level")) {
+            if (!communityAdmin) return List.of();
+            if (args.length == 2) return filterTab(List.of("give", "set", "addxp"), current);
+            String sub = args[1].toLowerCase(Locale.ROOT);
+            if (args.length == 3 && Set.of("give", "set", "addxp").contains(sub)) {
+                return completeVisiblePlayers(sender, current);
+            }
+            if (args.length == 4) {
+                if (sub.equals("give") || sub.equals("set")) return filterTab(List.of("1", "5", "10", "20", "50"), current);
+                if (sub.equals("addxp")) return filterTab(List.of("100", "500", "1000", "5000", "10000"), current);
+            }
+            return List.of();
+        }
+        if (kind.equals("wallet")) {
+            if (!communityAdmin) return List.of();
+            if (args.length == 2) return filterTab(List.of("check", "give", "help"), current);
+            String sub = args[1].toLowerCase(Locale.ROOT);
+            if (args.length == 3) {
+                if (sub.equals("check")) return completeVisiblePlayers(sender, current);
+                if (sub.equals("give")) {
+                    var targets = new ArrayList<>(List.of("@online", "@all"));
+                    targets.addAll(completeVisiblePlayers(sender, ""));
+                    return filterTab(targets, current);
+                }
+            }
+            if (sub.equals("give")) {
+                if (args.length == 4) return filterTab(List.of("10", "50", "100", "200", "500"), current);
+                if (args.length == 5) return filterTab(List.of("7d", "14d", "30d", "12h", "30m"), current);
+                if (args.length == 6) return filterTab(List.of("确认"), current);
+            }
+        }
+        return List.of();
+    }
+
+    private List<String> completeVisiblePlayers(org.bukkit.command.CommandSender sender, String input) {
+        String prefix = input == null ? "" : input.toLowerCase(Locale.ROOT);
+        Player viewer = sender instanceof Player player ? player : null;
+        boolean canSeeVanished = sender.hasPermission("cctsystem.vanish.see") || sender.hasPermission("cctsystem.admin");
+        return Bukkit.getOnlinePlayers().stream()
+            .filter(candidate -> viewer == null || !candidate.getUniqueId().equals(viewer.getUniqueId()) || prefix.isEmpty())
+            .filter(candidate -> canSeeVanished || network == null || network.vanish == null || !network.vanish.isVanished(candidate.getUniqueId()))
+            .filter(candidate -> viewer == null || canSeeVanished || viewer.canSee(candidate))
+            .map(Player::getName)
+            .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(prefix))
+            .sorted(String.CASE_INSENSITIVE_ORDER)
+            .toList();
+    }
+
+    private static List<String> filterTab(List<String> candidates, String input) {
+        String prefix = input == null ? "" : input.toLowerCase(Locale.ROOT);
+        return candidates.stream()
+            .filter(candidate -> candidate.toLowerCase(Locale.ROOT).startsWith(prefix))
+            .toList();
     }
 }

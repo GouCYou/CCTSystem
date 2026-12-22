@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
@@ -14,6 +15,30 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
 
 final class PaperSurvivalHudTest {
+    @Test
+    void latePackPutsHudBeforeExistingChallengeAndKeepsTheSameBars() {
+        var active = new java.util.LinkedHashSet<BossBar>();
+        var viewer = new net.kyori.adventure.audience.Audience() {
+            public void showBossBar(BossBar bar) { active.add(bar); }
+            public void hideBossBar(BossBar bar) { active.remove(bar); }
+        };
+        var hud = bar("HUD");
+        var fishing = bar("钓鱼挑战");
+        var timer = bar("计时");
+        viewer.showBossBar(fishing);
+        viewer.showBossBar(timer);
+        PaperSurvivalHud.showFirst(viewer, active, hud);
+        fishing.progress(0.5f);
+        assertEquals(List.of(hud, fishing, timer), List.copyOf(active));
+        viewer.hideBossBar(hud);
+        assertEquals(List.of(fishing, timer), List.copyOf(active));
+    }
+
+    private static BossBar bar(String title) {
+        return BossBar.bossBar(Component.text(title), 1f,
+            BossBar.Color.GREEN, BossBar.Overlay.PROGRESS);
+    }
+
     @Test
     void fourPanelsUseTheOriginalGlyphsAndRewindBeforeDrawingTheLabels() {
         Component title = PaperSurvivalHud.title(new PaperSurvivalHud.Status("11:36", "主世界", "晴天 ☀", "Shift+F"));

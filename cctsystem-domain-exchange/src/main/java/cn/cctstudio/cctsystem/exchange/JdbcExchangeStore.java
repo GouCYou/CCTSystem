@@ -81,6 +81,14 @@ final class JdbcExchangeStore {
         });
     }
 
+    CompletionStage<ExchangeQuotaResetResult> resetWeeklyQuota(UUID playerUuid, Instant now) {
+        return ExchangeWeeklyQuotaReset.resetPlayer(database, executors.blocking(), playerUuid, now, timezone);
+    }
+
+    CompletionStage<ExchangeQuotaResetResult> resetAllWeeklyQuotas(Instant now) {
+        return ExchangeWeeklyQuotaReset.resetAll(database, executors.blocking(), now, timezone);
+    }
+
     CompletionStage<Void> recoverInterruptedTransactions() {
         return runAsync(() -> {
             try (Connection connection = database.connection()) {

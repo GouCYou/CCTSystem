@@ -95,10 +95,10 @@ final class PaperChatFilter implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onSign(SignChangeEvent event) {
-        for (int line = 0; line < 4; line++) {
-            Component original = event.line(line);
-            Component filtered = filtered(original);
-            if (filtered != original) event.line(line, filtered);
+        var lines = event.lines().stream().map(PLAIN::serialize).toList();
+        var filtered = filter.filterSign(lines);
+        for (int line = 0; line < lines.size(); line++) {
+            if (!filtered.get(line).equals(lines.get(line))) event.line(line, Component.text(filtered.get(line)));
         }
     }
 
@@ -138,7 +138,7 @@ final class PaperChatFilter implements Listener {
     private boolean acquire(Player player) {
         long seconds = limiter.remainingSeconds(player.getUniqueId());
         if (seconds == 0) return true;
-        player.sendMessage(Component.text("说话太快啦，稍慢一些！还需等待 " + seconds + " 秒。",
+        player.sendMessage(Component.text("说话太快啦，稍慢一些！还需等待 " + seconds + " 秒.",
             net.kyori.adventure.text.format.NamedTextColor.RED));
         return false;
     }

@@ -53,7 +53,7 @@ final class PlayerMailboxIntegrationTest {
         assertNull(store.list(player, 0, 20).getFirst().claimedAt());
     }
 
-    @Test void readOnlyMailIsRemovedFromTheInboxAfterTheRecipientReadsIt() throws Exception {
+    @Test void readOnlyMailRemainsInHistoryUntilManuallyDeleted() throws Exception {
         UUID player = UUID.randomUUID();
         UUID id = UUID.randomUUID();
         var draft = new Draft("通知", "活动即将开始", null, List.of());
@@ -68,6 +68,9 @@ final class PlayerMailboxIntegrationTest {
         assertNull(mail.claimedAt());
         assertEquals(mail.readAt(), store.read(player, id).orElseThrow().readAt());
         assertEquals(0, store.inboxCount(player));
+        // 已阅邮件继续保留在历史列表中，直到玩家手动删除
+        assertEquals(1, store.inbox(player, 5, 5).totalMails());
+        assertTrue(store.delete(player, id));
         assertEquals(new InboxPage(List.of(), 0, 0, 0), store.inbox(player, 5, 5));
     }
 
@@ -95,10 +98,14 @@ final class PlayerMailboxIntegrationTest {
             assertEquals(2, bulk.get() + (single.get().isPresent() ? 1 : 0));
         }
         assertEquals(0, store.claimAll(player));
-        assertEquals(2, store.inboxCount(player));
-        assertEquals(1, store.inbox(player, 0, 2).totalPages());
-        assertEquals(0, store.inbox(player, 1, 2).page());
-        assertEquals(Set.of(unreadReward, unreadLetter),
+        // 2 封附件邮件已领且已读，仅剩 1 封未读纯文字通知计入未读红点；全部 3 封仍保留在历史邮件列表
+        assertEquals(1, store.inboxCount(player));
+        assertEquals(3, store.inbox(player, 0, 5).totalMails());
+        assertEquals(Set.of(readReward, unreadReward, unreadLetter),
+            Set.copyOf(store.inbox(player, 0, 5).mails().stream().map(Mail::id).toList()));
+        // 清理已阅历史会清掉 2 封已领附件邮件，保留未读的 unreadLetter
+        assertEquals(2, store.deleteRead(player));
+        assertEquals(Set.of(unreadLetter),
             Set.copyOf(store.inbox(player, 0, 5).mails().stream().map(Mail::id).toList()));
         assertNull(store.list(other, 0, 5).getFirst().claimedAt());
         assertTrue(store.claim(other, otherReward).isPresent());

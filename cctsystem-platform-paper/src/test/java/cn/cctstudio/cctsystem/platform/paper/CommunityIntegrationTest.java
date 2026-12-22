@@ -124,14 +124,14 @@ class CommunityIntegrationTest {
         groups.change(c,a,"guild","approve",bn);
         assertThrows(Refused.class,()->groups.change(c,b,"guild","transfer",an));
         groups.change(c,a,"guild","deputy",bn);
-        assertThrows(Refused.class,()->groups.change(c,a,"guild","tag","星辰"));
+        assertThrows(Refused.class,()->groups.change(c,a,"guild","tag","star"));
         update(c,"UPDATE cct_groups SET lvl=8,coins=100 WHERE id=?",p.id());
-        groups.change(c,a,"guild","tag","星辰");
+        groups.change(c,a,"guild","tag","star");
         assertEquals("",groups.suffix(CommunityGroups.group(c,b,"guild",false)));
         groups.change(c,b,"guild","wear","");
         groups.change(c,a,"guild","style","bold");
         groups.change(c,a,"guild","style","bold");
-        assertEquals(" &r&7[&f&l星辰&r&7]&r",groups.suffix(CommunityGroups.group(c,b,"guild",false)));
+        assertEquals(" &r&7[&f&lSTAR&r&7]&r",groups.suffix(CommunityGroups.group(c,b,"guild",false)));
         assertThrows(Refused.class,()->groups.change(c,a,"guild","transfer",bn));
         grantMvpPlus(b);
         groups.change(c,a,"guild","transfer",bn);
@@ -242,14 +242,15 @@ class CommunityIntegrationTest {
         assertEquals("[星河]",CommunityNetwork.plainTitle("&#ffaa00星河"));
         assertEquals("",CommunityNetwork.plainTitle("&7"));
         assertEquals("",CommunityNetwork.plainTitle("&7[-]"));
-        String a=user(),b=user(),v=user();
+        String a=user(),b=user(),v=user(),z=user();
         update(c,"DELETE FROM cct_presence");
-        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,updated) VALUES(?,'survival','dinosayscnm','[群主]',UTC_TIMESTAMP())",a);
-        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,updated) VALUES(?,'survival','XiaoLin','[MVP+]',UTC_TIMESTAMP())",b);
-        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,updated) VALUES(?,'survival',NULL,'[服主]',UTC_TIMESTAMP())",v);
-        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,updated) VALUES(?,'lobby','www_YZY','',UTC_TIMESTAMP())",user());
+        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,public_weight,updated) VALUES(?,'survival','Amy','',0,UTC_TIMESTAMP())",z);
+        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,public_weight,updated) VALUES(?,'survival','dinosayscnm','[群主]',7,UTC_TIMESTAMP())",a);
+        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,public_weight,updated) VALUES(?,'survival','XiaoLin','[MVP+]',4,UTC_TIMESTAMP())",b);
+        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,public_weight,updated) VALUES(?,'survival',NULL,'[服主]',8,UTC_TIMESTAMP())",v);
+        update(c,"REPLACE INTO cct_presence(uid,node,public_name,public_title,public_weight,updated) VALUES(?,'lobby','www_YZY','',0,UTC_TIMESTAMP())",user());
         String summary=CommunityNetwork.onlineSummary(c);
-        assertEquals("lobby · 1 · www_YZY\nsurvival · 2 · [群主] dinosayscnm、[MVP+] XiaoLin",summary);
+        assertEquals("lobby · 1 · www_YZY\nsurvival · 3 · [群主] dinosayscnm、[MVP+] XiaoLin、Amy",summary);
 
         assertEquals("OWNER",CommunityNetwork.rankDisplay("owner"));
         assertEquals("[MVP+]",CommunityNetwork.rankDisplay("mvpp"));
@@ -264,6 +265,23 @@ class CommunityIntegrationTest {
         assertFalse(onlineProfile.contains("限时点券"));
         String offlineProfile=CommunityNetwork.profileSummary(c,a,ignored->"2024-09-01");
         assertTrue(offlineProfile.contains(" · 离线（2 小时前） · 2024-09-01"));
+
+        String leader=user(),deputy=user(),admin=user(),member=user(),solo=user();
+        grantMvpPlus(leader);
+        String titleId=UUID.randomUUID().toString();
+        update(c,"INSERT INTO cct_player_titles(title_id,player_uuid,affix_type,display_value,sort_weight,expires_at,granted_by) VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),'PREFIX','&e[群主]',7,NULL,'test')",titleId,deputy);
+        update(c,"INSERT INTO cct_player_title_selection(player_uuid,affix_type,selection_key) VALUES(UUID_TO_BIN(?),'PREFIX',?)",deputy,"personal:"+titleId);
+        String gid=UUID.randomUUID().toString();
+        update(c,"INSERT INTO cct_groups(id,kind,name,lvl,guild_xp,tag,coins) VALUES(?,'guild','星河',7,1200,'STAR',500)",gid);
+        update(c,"INSERT INTO cct_members(uid,kind,gid,role) VALUES(?,'guild',?,'leader'),(?,'guild',?,'deputy'),(?,'guild',?,'admin'),(?,'guild',?,'member')",
+            leader,gid,deputy,gid,admin,gid,member,gid);
+        assertEquals(
+            "星河 · [STAR] · [MVP+] "+leader.substring(0,8)+" · 7 · 1200 · 500 · 4 · [群主] "+deputy.substring(0,8)+"（副会长）、"+admin.substring(0,8)+"（管理员）",
+            CommunityNetwork.guildSummary(c,member));
+        String soloGid=UUID.randomUUID().toString();
+        update(c,"INSERT INTO cct_groups(id,kind,name,lvl,guild_xp,tag,coins) VALUES(?,'guild','孤星',1,0,'',0)",soloGid);
+        update(c,"INSERT INTO cct_members(uid,kind,gid,role) VALUES(?,'guild',?,'leader')",solo,soloGid);
+        assertEquals("孤星 · - · "+solo.substring(0,8)+" · 1 · 0 · 0 · 1 · -",CommunityNetwork.guildSummary(c,solo));
     }
 
     @Test void batchAndExpiry()throws Exception{

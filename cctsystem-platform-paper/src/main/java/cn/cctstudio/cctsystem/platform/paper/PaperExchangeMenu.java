@@ -12,12 +12,15 @@ import cn.cctstudio.cctsystem.exchange.ExchangeResult;
 import cn.cctstudio.cctsystem.exchange.ExchangeService;
 import cn.cctstudio.cctsystem.exchange.ExchangeServiceProvider;
 import cn.cctstudio.cctsystem.exchange.ExchangeStatus;
+import cn.cctstudio.cctsystem.exchange.RemoteExchangeServiceProvider;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.NumberFormat;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -31,6 +34,7 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -38,28 +42,29 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.plugin.java.JavaPlugin;
 
 final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter {
     private static final DateTimeFormatter RESET_TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm");
     private static final NumberFormat INTEGER = NumberFormat.getIntegerInstance(Locale.CHINA);
+    private static final List<String> AMOUNT_PRESETS = List.of("1", "10", "50", "100", "500", "max");
 
     private final JavaPlugin plugin;
     private final ProviderRegistry providers;
     private final PlatformTaskExecutor platformTasks;
     private final CctLogger logger;
     private final ZoneId timezone;
-    private final String sourceId;
+    private final String localServerId;
+    private final List<ExchangeSourceConfig> sources;
+    private final Map<String, ExchangeSourceConfig> sourcesById;
+    private final String defaultSourceId;
     private final java.util.Set<UUID> inFlight = ConcurrentHashMap.newKeySet();
     private final PaperMessages messages;
     private final PaperMenus menus;
     private final PaperLuckPermsTitles titles;
-    private final Map<UUID, CompletableFuture<ExchangeQuote>> loading =
-        new ConcurrentHashMap<>();
-    private final Map<UUID, ExchangeQuote> quoteCache = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<ExchangeQuote>> loading = new ConcurrentHashMap<>();
 
     PaperExchangeMenu(
         JavaPlugin plugin,
@@ -79,13 +84,103 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
         this.menus = menus;
         this.titles = titles;
         this.timezone = ZoneId.of(config.exchange().timezone());
-        this.sourceId = config.exchange().sources().stream()
+        this.localServerId = config.serverId();
+        this.sources = config.exchange().sources().stream()
             .filter(ExchangeSourceConfig::enabled)
-            .filter(source -> source.serverId().equals(config.serverId()))
-            .map(ExchangeSourceConfig::sourceId)
-            .sorted()
-            .findFirst()
-            .orElse(null);
+            .toList();
+        var map = new LinkedHashMap<String, ExchangeSourceConfig>();
+        for (ExchangeSourceConfig source : this.sources) {
+            map.put(source.sourceId().toLowerCase(Locale.ROOT), source);
+        }
+        this.sourcesById = Map.copyOf(map);
+        ExchangeSourceConfig preferred = resolveDefaultSource(this.sources, this.localServerId);
+        this.defaultSourceId = preferred == null ? null : preferred.sourceId();
+    }
+
+    static ExchangeSourceConfig resolveDefaultSource(List<ExchangeSourceConfig> enabledSources, String serverId) {
+        if (enabledSources == null || enabledSources.isEmpty()) return null;
+        if (serverId != null && !serverId.isBlank()) {
+            for (ExchangeSourceConfig source : enabledSources) {
+                if (source.serverId().equalsIgnoreCase(serverId)) return source;
+            }
+        }
+        for (ExchangeSourceConfig source : enabledSources) {
+            if ("survival".equalsIgnoreCase(source.serverId())) return source;
+        }
+        return enabledSources.getFirst();
+    }
+
+    static int[] switcherSlots(int count) {
+        int clamped = Math.max(0, Math.min(9, count));
+        return switch (clamped) {
+            case 0 -> new int[0];
+            case 1 -> new int[]{40};
+            case 2 -> new int[]{39, 41};
+            case 3 -> new int[]{38, 40, 42};
+            case 4 -> new int[]{37, 39, 41, 43};
+            default -> {
+                int start = 36 + (9 - clamped) / 2;
+                int[] slots = new int[clamped];
+                for (int i = 0; i < clamped; i++) slots[i] = start + i;
+                yield slots;
+            }
+        };
+    }
+
+    record SwitcherEntry(int slot, String serverId, String displayName, Material icon) {}
+
+    static final List<SwitcherEntry> SWITCHER_ENTRIES = List.of(
+        new SwitcherEntry(38, "survival", "生存服", Material.GRASS_BLOCK),
+        new SwitcherEntry(39, "creative", "创造服", Material.QUARTZ_BLOCK),
+        new SwitcherEntry(40, "parkour", "跑酷服", Material.IRON_BOOTS),
+        new SwitcherEntry(41, "duel", "决斗服", Material.FISHING_ROD),
+        new SwitcherEntry(42, "overwatch", "守望荣耀", Material.NETHER_STAR)
+    );
+
+    static String serverDisplayName(String serverId) {
+        if (serverId == null) return "其他服";
+        return switch (serverId.toLowerCase(Locale.ROOT)) {
+            case "survival" -> "生存服";
+            case "parkour" -> "跑酷服";
+            case "creative" -> "创造服";
+            case "duel", "duels" -> "决斗服";
+            case "overwatch" -> "守望荣耀";
+            case "lobby" -> "大厅";
+            case "skyblock" -> "空岛服";
+            default -> serverId;
+        };
+    }
+
+    static Material serverIcon(String serverId) {
+        if (serverId == null) return Material.EMERALD;
+        return switch (serverId.toLowerCase(Locale.ROOT)) {
+            case "survival" -> Material.GRASS_BLOCK;
+            case "parkour" -> Material.IRON_BOOTS;
+            case "creative" -> Material.QUARTZ_BLOCK;
+            case "duel", "duels" -> Material.IRON_SWORD;
+            case "overwatch" -> Material.NETHER_STAR;
+            case "lobby" -> Material.COMPASS;
+            default -> Material.EMERALD;
+        };
+    }
+
+    static boolean isOpenSource(List<ExchangeSourceConfig> enabledSources, String serverId) {
+        if (enabledSources == null || serverId == null) return false;
+        for (ExchangeSourceConfig source : enabledSources) {
+            if (source.enabled() && source.serverId().equalsIgnoreCase(serverId)) return true;
+        }
+        return false;
+    }
+
+    ExchangeSourceConfig findSource(String selector) {
+        if (selector == null || selector.isBlank()) return null;
+        String key = selector.trim().toLowerCase(Locale.ROOT);
+        ExchangeSourceConfig byId = sourcesById.get(key);
+        if (byId != null) return byId;
+        for (ExchangeSourceConfig source : sources) {
+            if (source.serverId().equalsIgnoreCase(key)) return source;
+        }
+        return null;
     }
 
     @Override
@@ -103,16 +198,34 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
             player.sendMessage(messages.chat("menus.exchange.usage"));
             return true;
         }
-        if (arguments.length == 1) {
+        handleSubcommand(player, java.util.Arrays.copyOfRange(arguments, 1, arguments.length));
+        return true;
+    }
+
+    void handleSubcommand(Player player, String[] args) {
+        if (args.length == 0) {
             open(player);
-            return true;
+            return;
         }
-        if (arguments.length == 2) {
-            executeCommand(player, arguments[1]);
-            return true;
+        if (args.length == 1) {
+            ExchangeSourceConfig target = findSource(args[0]);
+            if (target != null) {
+                open(player, target.sourceId());
+            } else {
+                executeCommand(player, defaultSourceId, args[0]);
+            }
+            return;
+        }
+        if (args.length == 2) {
+            ExchangeSourceConfig target = findSource(args[0]);
+            if (target == null) {
+                player.sendMessage(messages.chat("menus.exchange.usage"));
+                return;
+            }
+            executeCommand(player, target.sourceId(), args[1]);
+            return;
         }
         player.sendMessage(messages.chat("menus.exchange.usage"));
-        return true;
     }
 
     @Override
@@ -125,8 +238,29 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
         if (arguments.length == 1) {
             return List.of("exchange");
         }
-        if (arguments.length == 2 && arguments[0].equalsIgnoreCase("exchange")) {
-            return List.of("1", "10", "100", "max");
+        if (arguments.length >= 2 && arguments[0].equalsIgnoreCase("exchange")) {
+            return completeArgs(java.util.Arrays.copyOfRange(arguments, 1, arguments.length));
+        }
+        return List.of();
+    }
+
+    List<String> completeArgs(String[] args) {
+        if (args.length == 1) {
+            String prefix = args[0].toLowerCase(Locale.ROOT);
+            var options = new ArrayList<String>();
+            for (ExchangeSourceConfig source : sources) {
+                if (!options.contains(source.serverId())) options.add(source.serverId());
+            }
+            options.addAll(AMOUNT_PRESETS);
+            return options.stream()
+                .filter(v -> v.toLowerCase(Locale.ROOT).startsWith(prefix))
+                .toList();
+        }
+        if (args.length == 2 && findSource(args[0]) != null) {
+            String prefix = args[1].toLowerCase(Locale.ROOT);
+            return AMOUNT_PRESETS.stream()
+                .filter(v -> v.startsWith(prefix))
+                .toList();
         }
         return List.of();
     }
@@ -142,28 +276,60 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
             || event.getClickedInventory() != event.getView().getTopInventory()) {
             return;
         }
+        if (!event.isLeftClick() || holder.used) return;
         int slot = event.getRawSlot();
-        String action = holder.layout.actionAt(slot);
-        if ("CLOSE".equals(action)) {
-            player.closeInventory();
+        String route = holder.routes.get(slot);
+        if (route != null) {
+            next(player, holder, () -> player.performCommand("cct " + route));
             return;
         }
-        if (!"EXCHANGE".equals(action)) return;
-        int amount;
-        try {
-            amount = Integer.parseInt(holder.layout.valueAt(slot));
-        } catch (NumberFormatException exception) {
+        if (holder.confirmAmount > 0) {
+            if (slot == 23 || slot == 49) next(player, holder, () -> open(player, holder.source.sourceId()));
+            if (slot == 21) next(player, holder, () -> execute(player, holder.source.sourceId(), holder.confirmAmount, ExchangeOrigin.MENU));
             return;
         }
-        if (holder.quote() == null) {
-            player.sendActionBar(messages.component("menus.exchange.data-loading"));
+        String switchedSource = holder.sourceSlots.get(slot);
+        if (switchedSource != null) {
+            next(player, holder, () -> open(player, switchedSource));
             return;
         }
-        if (amount > holder.quote().maximumExchangeablePoints()) {
-            player.sendActionBar(messages.component(unavailableReasonPath(holder.quote(), amount)));
+        String closedServer = holder.closedSlots.get(slot);
+        if (closedServer != null) {
+            player.sendMessage(CommunityMenus.text("&c&l该子服暂未开放点券兑换！"));
             return;
         }
-        execute(player, amount, ExchangeOrigin.MENU);
+        switch (holder.layout.actionAt(slot)) {
+            case "CLOSE" -> next(player, holder, player::closeInventory);
+            case "BACK" -> next(player, holder, () -> player.performCommand("cct"));
+            case "STORE" -> next(player, holder, () -> player.performCommand("cct store"));
+            case "PROFILE" -> next(player, holder, () -> open(player, holder.source.sourceId()));
+            case "EXCHANGE" -> {
+                if (holder.quote == null) {
+                    player.sendMessage(messages.notice("menus.exchange.data-loading"));
+                    return;
+                }
+                int amount = choice(holder.layout.valueAt(slot), holder.quote);
+                if (amount <= 0 || amount > holder.quote.maximumExchangeablePoints()) {
+                    player.sendMessage(messages.notice(unavailableReasonPath(holder.quote, Math.max(1, amount))));
+                    return;
+                }
+                next(player, holder, () -> confirm(player, holder, amount));
+            }
+            default -> { }
+        }
+    }
+
+    private void next(Player player, ExchangeHolder holder, Runnable action) {
+        holder.used = true;
+        plugin.getServer().getScheduler().runTask(plugin, () -> {
+            if (player.isOnline() && player.getOpenInventory().getTopInventory() == holder.inventory) action.run();
+        });
+    }
+
+    static int choice(String value, ExchangeQuote quote) {
+        if ("max".equalsIgnoreCase(value)) return quote == null ? 0 : quote.maximumExchangeablePoints();
+        try { return Math.max(0, Integer.parseInt(value)); }
+        catch (NumberFormatException ignored) { return 0; }
     }
 
     @EventHandler
@@ -174,37 +340,50 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
     }
 
     void open(Player player) {
-        ExchangeService service = service(player);
+        open(player, defaultSourceId);
+    }
+
+    void open(Player player, String requestedSourceId) {
+        ExchangeSourceConfig source = requestedSourceId == null ? null : findSource(requestedSourceId);
+        if (source == null) {
+            source = defaultSourceId == null ? null : findSource(defaultSourceId);
+        }
+        if (source == null) {
+            player.sendMessage(messages.notice("menus.exchange.unavailable-server"));
+            return;
+        }
+        ExchangeService service = serviceFor(player, source);
         if (service == null) {
             return;
         }
         UUID playerUuid = player.getUniqueId();
+        String activeSourceId = source.sourceId();
         PaperMenus.MenuDefinition layout = menus.get("exchange");
-        ExchangeHolder holder = new ExchangeHolder(quoteCache.get(playerUuid), layout);
+        ExchangeHolder holder = new ExchangeHolder(source, null, layout);
         holder.inventory = plugin.getServer().createInventory(
-            holder, layout.size(), messages.component(layout.titleKey())
+            holder, layout.size(), messages.component(layout.titleKey()).decoration(TextDecoration.ITALIC, false)
         );
         renderInventory(player, holder);
         player.openInventory(holder.inventory);
+        String loadKey = playerUuid + ":" + activeSourceId;
         CompletableFuture<ExchangeQuote> load = loading.computeIfAbsent(
-            playerUuid,
-            ignored -> service.quote(playerUuid, sourceId).toCompletableFuture()
+            loadKey,
+            ignored -> service.quote(playerUuid, activeSourceId).toCompletableFuture()
         );
         load.whenComplete((quote, throwable) -> platformTasks
             .callMain(() -> {
-                loading.remove(playerUuid, load);
+                loading.remove(loadKey, load);
                 if (!plugin.isEnabled() || !player.isOnline()) {
                     return null;
                 }
                 if (throwable != null) {
-                    logger.warn("Unable to prepare exchange menu", throwable);
+                    logger.warn("Unable to prepare exchange menu for source " + activeSourceId, throwable);
                     if (player.getOpenInventory().getTopInventory() == holder.inventory) {
-                        player.sendActionBar(messages.component("menus.exchange.load-failed"));
+                        player.sendMessage(messages.notice("menus.exchange.load-failed"));
                     }
                     return null;
                 }
                 holder.quote = quote;
-                quoteCache.put(playerUuid, quote);
                 if (player.getOpenInventory().getTopInventory() == holder.inventory) {
                     renderInventory(player, holder);
                 }
@@ -213,99 +392,169 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
     }
 
     private void renderInventory(Player player, ExchangeHolder holder) {
-        Inventory inventory = holder.inventory;
-        holder.layout.fill(inventory);
-        PaperMenus.MenuItemDefinition profile = holder.layout.item("profile");
-        inventory.setItem(profile.slot(), summary(player, holder.quote));
-        for (PaperMenus.MenuItemDefinition definition : holder.layout.items().values()) {
-            if (!"EXCHANGE".equals(definition.action())) continue;
-            int points;
-            try {
-                points = Integer.parseInt(definition.value());
-            } catch (NumberFormatException exception) {
-                continue;
-            }
-            inventory.setItem(definition.slot(), holder.quote == null
-                ? loadingButton(points, definition.material(Material.GRAY_DYE))
-                : exchangeButton(holder.quote, points, definition.material(Material.EMERALD)));
+        Inventory inv = holder.inventory;
+        holder.layout.fill(inv);
+        holder.routes.clear();
+        holder.sourceSlots.clear();
+        holder.closedSlots.clear();
+        SocialNav.draw(inv, player, 0, holder.routes::put);
+        ExchangeQuote q = holder.quote;
+        String currentServer = serverDisplayName(holder.source.serverId());
+        for (var def : holder.layout.items().values()) {
+            var icon = def.material(Material.PAPER);
+            ItemStack button = switch (def.action()) {
+                case "BACK" -> SocialNav.item(icon, "返回个人档案");
+                case "CLOSE" -> SocialNav.item(icon, "&c关闭");
+                case "STORE" -> SocialNav.item(icon, "&6点券商店", "使用点券选购商品", "", "&e点击打开！");
+                case "PROFILE" -> summary(player, holder.source, q);
+                case "RATE" -> q == null ? loadingButton(icon) : SocialNav.item(icon, "兑换比例",
+                    "当前子服： &a" + currentServer,
+                    "&e" + money(q.currencyUnitsPerPoint()) + " " + q.currencyDisplayName() + " &7= &61 点券",
+                    "", "兑换获得普通点券", "本次最多可兑换： &a" + format(q.maximumExchangeablePoints()) + " 点券");
+                case "WEEKLY" -> q == null ? loadingButton(icon) : weekly(q, icon);
+                case "EXCHANGE" -> q == null ? loadingButton(icon) : exchangeButton(q, def);
+                default -> null;
+            };
+            if (button != null) inv.setItem(def.slot(), button);
         }
-        PaperMenus.MenuItemDefinition close = holder.layout.item("close");
-        inventory.setItem(close.slot(), item(
-            close.material(Material.BARRIER), messages.component("menus.personal.close-name"), List.of()
-        ));
+        renderSourceSwitcher(inv, holder);
     }
 
-    private ItemStack summary(Player player, ExchangeQuote quote) {
-        List<Component> lore = quote == null
-            ? List.of(messages.component("menus.exchange.data-loading"))
-            : List.of(
-                messages.component("menus.exchange.points", Map.of("value", format(quote.pointsBalance()))),
-                messages.component("menus.exchange.currency", Map.of(
-                    "currency", quote.currencyDisplayName(), "value", money(quote.currencyBalance())
-                )),
-                messages.component("menus.exchange.weekly", Map.of(
-                    "used", format(quote.weeklyUsedPoints()), "limit", format(quote.weeklyLimitPoints())
-                )),
-                messages.component("menus.exchange.remaining", Map.of("value", format(quote.weeklyRemainingPoints()))),
-                messages.component("menus.exchange.reset", Map.of(
-                    "value", RESET_TIME.format(quote.resetsAt().atZone(timezone))
-                ))
+    private void renderSourceSwitcher(Inventory inv, ExchangeHolder holder) {
+        for (SwitcherEntry entry : SWITCHER_ENTRIES) {
+            ExchangeSourceConfig source = findSource(entry.serverId());
+            if (source == null) {
+                ItemStack closed = SocialNav.item(
+                    entry.icon(),
+                    "&7" + entry.displayName(),
+                    "状态： &c&l未开放",
+                    "&7该子服暂未开放点券兑换"
+                );
+                inv.setItem(entry.slot(), closed);
+                holder.closedSlots.put(entry.slot(), entry.displayName());
+                continue;
+            }
+            boolean active = source.sourceId().equalsIgnoreCase(holder.source.sourceId());
+            String title = active
+                ? "&a&l" + entry.displayName() + " · " + source.currencyDisplayName() + " &7(当前)"
+                : "&e" + entry.displayName() + " · " + source.currencyDisplayName();
+            ItemStack item = SocialNav.item(
+                entry.icon(),
+                title,
+                "状态： &a&l开放",
+                "兑换比例： &e" + money(source.currencyUnitsPerPoint()) + " " + source.currencyDisplayName() + " &7= &61 点券",
+                "",
+                active ? "&a当前正在查看此服兑换" : "&e点击切换至" + entry.displayName() + "兑换！"
             );
-        ItemStack head = item(
-            Material.PLAYER_HEAD,
-            titles.playerIdentity(player),
-            lore
-        );
-        if (head.getItemMeta() instanceof SkullMeta skull) {
-            skull.setPlayerProfile(player.getPlayerProfile());
-            head.setItemMeta(skull);
+            if (active) {
+                item.editMeta(meta -> {
+                    meta.addEnchant(Enchantment.UNBREAKING, 1, true);
+                    meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
+                });
+            }
+            inv.setItem(entry.slot(), item);
+            holder.sourceSlots.put(entry.slot(), source.sourceId());
         }
+    }
+
+    private ItemStack summary(Player player, ExchangeSourceConfig source, ExchangeQuote q) {
+        var head = q == null ? loadingButton(Material.PLAYER_HEAD) :
+            SocialNav.item(Material.PLAYER_HEAD, "我的钱包",
+                "当前子服： &a" + serverDisplayName(source.serverId()),
+                q.currencyDisplayName() + "： &e" + money(q.currencyBalance()),
+                "点券： &6" + format(q.pointsBalance()),
+                "限时点券： &b" + CommunityMenus.temporary.getOrDefault(player.getUniqueId(), "…"),
+                "", "&e点击刷新余额与额度！");
+        SocialNav.head(head, player.getUniqueId(), player.getName());
         return head;
     }
 
-    private ItemStack loadingButton(int points, Material material) {
-        return item(
-            material,
-            messages.component("menus.exchange.button-disabled", Map.of("points", points)),
-            List.of(messages.component("menus.exchange.data-loading"))
-        );
+    static String quotaBar(ExchangeQuote q) {
+        int max = q.weeklyLimitPoints();
+        int filled = max <= 0 ? 0 : Math.clamp(16L * q.weeklyUsedPoints() / max, 0, 16);
+        return "&8[&a" + "■".repeat(filled) + "&7" + "■".repeat(16 - filled) + "&8]";
     }
 
-    private ItemStack exchangeButton(ExchangeQuote quote, int points, Material availableMaterial) {
-        boolean available = points <= quote.maximumExchangeablePoints();
-        BigDecimal cost = quote.costFor(points);
-        BigDecimal after = quote.currencyBalance().subtract(cost).max(BigDecimal.ZERO);
-        List<Component> lore = new ArrayList<>();
-        lore.add(messages.component("menus.exchange.need", Map.of(
-            "cost", money(cost), "currency", quote.currencyDisplayName()
-        )));
-        lore.add(messages.component("menus.exchange.after", Map.of("value", money(after))));
-        lore.add(messages.component("menus.exchange.weekly-after", Map.of(
-            "value", format(Math.max(0, quote.weeklyRemainingPoints() - points))
-        )));
-        lore.add(Component.empty());
-        lore.add(messages.component(available
-            ? "menus.exchange.click" : unavailableReasonPath(quote, points)));
-        return item(
-            available ? availableMaterial : Material.GRAY_DYE,
-            messages.component(available
-                ? "menus.exchange.button" : "menus.exchange.button-disabled", Map.of("points", points)),
-            lore
-        );
+    private ItemStack weekly(ExchangeQuote q, Material icon) {
+        var lines = new ArrayList<String>();
+        lines.add("已兑换： &a" + format(q.weeklyUsedPoints()) + " &7/ &f" + format(q.weeklyLimitPoints()));
+        lines.add(quotaBar(q));
+        if (q.weeklyReservedPoints() > 0) lines.add("处理中： &e" + format(q.weeklyReservedPoints()));
+        lines.add("剩余额度： &b" + format(q.weeklyRemainingPoints()) + " 点券");
+        lines.add("所有子服共享本周兑换上限");
+        lines.add("");
+        lines.add("下次重置： &f" + RESET_TIME.format(q.resetsAt().atZone(timezone)));
+        return SocialNav.item(icon, "本周兑换额度", lines.toArray(String[]::new));
+    }
+
+    private ItemStack loadingButton(Material icon) {
+        return SocialNav.item(icon, messages.raw("menus.exchange.data-loading"));
+    }
+
+    private ItemStack exchangeButton(ExchangeQuote q, PaperMenus.MenuItemDefinition def) {
+        int points = choice(def.value(), q);
+        boolean max = "max".equalsIgnoreCase(def.value());
+        boolean available = points > 0 && points <= q.maximumExchangeablePoints();
+        String title = max ? "全部兑换" : "兑换 " + format(points) + " 点券";
+        if (!available) {
+            return SocialNav.item(Material.GRAY_DYE, "&7" + title,
+                max ? "当前可兑换： &c0 点券" : "需要： &e" + money(q.costFor(points)) + " " + q.currencyDisplayName(),
+                "", messages.raw(unavailableReasonPath(q, Math.max(1, points))));
+        }
+        return SocialNav.item(def.material(Material.EMERALD), max ? "&6" + title : "&a" + title,
+            preview(q, points, "&e点击查看并确认！"));
+    }
+
+    static String[] preview(ExchangeQuote q, int amount, String hint) {
+        BigDecimal cost = q.costFor(amount);
+        return new String[]{
+            "消耗： &e" + money(cost) + " " + q.currencyDisplayName(),
+            "获得： &6" + format(amount) + " 普通点券", "",
+            "兑换后" + q.currencyDisplayName() + "： &e" + money(q.currencyBalance().subtract(cost)),
+            "兑换后点券： &6" + INTEGER.format((long) q.pointsBalance() + amount),
+            "本周剩余： &b" + format(q.weeklyRemainingPoints() - amount) + " 点券", "", hint
+        };
+    }
+
+    private void confirm(Player player, ExchangeHolder previous, int amount) {
+        var holder = new ExchangeHolder(previous.source, previous.quote, previous.layout);
+        holder.confirmAmount = amount;
+        holder.inventory = plugin.getServer().createInventory(holder, 54,
+            messages.component("menus.exchange.confirm-title").decoration(TextDecoration.ITALIC, false));
+        var inv = holder.inventory;
+        SocialNav.draw(inv, player, 0, holder.routes::put);
+        inv.setItem(21, SocialNav.item(Material.LIME_CONCRETE, "确认兑换",
+            preview(holder.quote, amount, "&e点击确认兑换！")));
+        inv.setItem(22, SocialNav.item(Material.GOLD_INGOT, "&6兑换 " + format(amount) + " 点券",
+            "兑换来源： &a" + serverDisplayName(holder.source.serverId()),
+            "消耗： &e" + money(holder.quote.costFor(amount)) + " " + holder.quote.currencyDisplayName()));
+        inv.setItem(23, SocialNav.item(Material.RED_CONCRETE, "&c取消兑换", "返回选择兑换数量"));
+        inv.setItem(49, SocialNav.item(Material.ARROW, "返回点券兑换"));
+        player.openInventory(inv);
     }
 
     void executeCommand(Player player, String rawAmount) {
-        ExchangeService service = service(player);
+        executeCommand(player, defaultSourceId, rawAmount);
+    }
+
+    void executeCommand(Player player, String requestedSourceId, String rawAmount) {
+        ExchangeSourceConfig source = requestedSourceId == null ? null : findSource(requestedSourceId);
+        if (source == null) {
+            player.sendMessage(messages.notice("menus.exchange.unavailable-server"));
+            return;
+        }
+        ExchangeService service = serviceFor(player, source);
         if (service == null) {
             return;
         }
-        service.quote(player.getUniqueId(), sourceId).whenComplete((quote, throwable) -> platformTasks
+        String activeSourceId = source.sourceId();
+        service.quote(player.getUniqueId(), activeSourceId).whenComplete((quote, throwable) -> platformTasks
             .callMain(() -> {
                 if (!plugin.isEnabled() || !player.isOnline()) {
                     return null;
                 }
                 if (throwable != null) {
-                    player.sendMessage(messages.chat("menus.exchange.unavailable"));
+                    player.sendMessage(messages.notice("menus.exchange.unavailable"));
                     return null;
                 }
                 int amount;
@@ -318,30 +567,34 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
                         amount = 0;
                     }
                 }
-                if ((amount != 1 && amount != 10 && amount != 100)
-                    && !rawAmount.equalsIgnoreCase("max")) {
-                    player.sendMessage(messages.chat("menus.exchange.invalid-amount"));
+                if (amount < 1 && !rawAmount.equalsIgnoreCase("max")) {
+                    player.sendMessage(messages.notice("menus.exchange.invalid-amount"));
                     return null;
                 }
                 if (amount < 1 || amount > quote.maximumExchangeablePoints()) {
-                    player.sendMessage(messages.chat(unavailableReasonPath(quote, Math.max(1, amount))));
+                    player.sendMessage(messages.notice(unavailableReasonPath(quote, Math.max(1, amount))));
                     return null;
                 }
-                execute(player, amount, ExchangeOrigin.COMMAND);
+                execute(player, activeSourceId, amount, ExchangeOrigin.COMMAND);
                 return null;
             }));
     }
 
-    private void execute(Player player, int amount, ExchangeOrigin origin) {
-        ExchangeService service = service(player);
-        if (service == null || !inFlight.add(player.getUniqueId())) {
-            player.sendActionBar(messages.component("menus.exchange.operation-processing"));
+    private void execute(Player player, String targetSourceId, int amount, ExchangeOrigin origin) {
+        ExchangeSourceConfig source = findSource(targetSourceId);
+        if (source == null) {
+            player.sendMessage(messages.notice("menus.exchange.unavailable-server"));
             return;
         }
-        player.sendActionBar(messages.component("menus.exchange.processing"));
+        ExchangeService service = serviceFor(player, source);
+        if (service == null || !inFlight.add(player.getUniqueId())) {
+            player.sendMessage(messages.notice("menus.exchange.operation-processing"));
+            return;
+        }
+        player.sendMessage(messages.notice("menus.exchange.processing"));
         service.execute(new ExchangeRequest(
             player.getUniqueId(),
-            sourceId,
+            source.sourceId(),
             amount,
             origin,
             UUID.randomUUID().toString()
@@ -351,38 +604,41 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
                 return null;
             }
             if (throwable != null) {
-                logger.warn("Player exchange request failed", throwable);
-                player.sendMessage(messages.chat("menus.exchange.unavailable"));
+                logger.warn("Player exchange request failed for source " + source.sourceId(), throwable);
+                player.sendMessage(messages.notice("menus.exchange.unavailable"));
+                if (player.getOpenInventory().getTopInventory().getHolder(false) instanceof ExchangeHolder) {
+                    open(player, source.sourceId());
+                }
                 return null;
             }
             player.sendMessage(resultMessage(result));
             if (player.getOpenInventory().getTopInventory().getHolder(false) instanceof ExchangeHolder) {
-                open(player);
+                open(player, source.sourceId());
             }
             return null;
         }));
     }
 
-    private ExchangeService service(Player player) {
-        if (sourceId == null) {
-            player.sendMessage(messages.chat("menus.exchange.unavailable-server"));
-            return null;
+    private ExchangeService serviceFor(Player player, ExchangeSourceConfig source) {
+        if (source.serverId().equalsIgnoreCase(localServerId)) {
+            var local = providers.find(ExchangeServiceProvider.KEY);
+            if (local.isPresent()) return local.get();
         }
-        return providers.find(ExchangeServiceProvider.KEY).orElseGet(() -> {
-            player.sendMessage(messages.chat("menus.exchange.unavailable"));
-            return null;
-        });
+        var remote = providers.find(RemoteExchangeServiceProvider.KEY);
+        if (remote.isPresent()) return remote.get();
+        player.sendMessage(messages.notice("menus.exchange.unavailable"));
+        return null;
     }
 
     private Component resultMessage(ExchangeResult result) {
         if (result.status() == ExchangeStatus.COMPLETED) {
-            return messages.component("menus.exchange.completed", Map.of("points", result.requestedPoints()));
+            return messages.chat("menus.exchange.completed", Map.of("points", result.requestedPoints()));
         }
         if (result.status() == ExchangeStatus.REVIEW_REQUIRED
             || result.status() == ExchangeStatus.COMPENSATION_PENDING) {
-            return messages.component("menus.exchange.review-required");
+            return messages.notice("menus.exchange.review-required");
         }
-        return messages.component(switch (result.errorCode() == null ? "" : result.errorCode()) {
+        return messages.notice(switch (result.errorCode() == null ? "" : result.errorCode()) {
             case "INSUFFICIENT_CURRENCY" -> "menus.exchange.insufficient-currency";
             case "WEEKLY_LIMIT_EXCEEDED" -> "menus.exchange.insufficient-limit";
             case "OPERATION_IN_PROGRESS" -> "menus.exchange.operation-processing";
@@ -397,16 +653,6 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
         return "menus.exchange.insufficient-currency";
     }
 
-    private static ItemStack item(Material material, Component name, List<Component> lore) {
-        ItemStack item = new ItemStack(material);
-        ItemMeta meta = item.getItemMeta();
-        meta.displayName(name.decoration(TextDecoration.ITALIC, false));
-        meta.lore(lore.stream()
-            .map(line -> line.decoration(TextDecoration.ITALIC, false)).toList());
-        item.setItemMeta(meta);
-        return item;
-    }
-
     private static String money(BigDecimal value) {
         return value.setScale(2, RoundingMode.DOWN).stripTrailingZeros().toPlainString();
     }
@@ -416,17 +662,20 @@ final class PaperExchangeMenu implements Listener, CommandExecutor, TabCompleter
     }
 
     private static final class ExchangeHolder implements InventoryHolder {
+        private final ExchangeSourceConfig source;
         private ExchangeQuote quote;
         private final PaperMenus.MenuDefinition layout;
         private Inventory inventory;
+        private final Map<Integer, String> routes = new HashMap<>();
+        private final Map<Integer, String> sourceSlots = new HashMap<>();
+        private final Map<Integer, String> closedSlots = new HashMap<>();
+        private int confirmAmount;
+        private boolean used;
 
-        private ExchangeHolder(ExchangeQuote quote, PaperMenus.MenuDefinition layout) {
+        private ExchangeHolder(ExchangeSourceConfig source, ExchangeQuote quote, PaperMenus.MenuDefinition layout) {
+            this.source = source;
             this.quote = quote;
             this.layout = layout;
-        }
-
-        ExchangeQuote quote() {
-            return quote;
         }
 
         @Override

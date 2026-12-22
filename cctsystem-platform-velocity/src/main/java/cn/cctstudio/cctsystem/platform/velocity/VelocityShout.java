@@ -38,8 +38,8 @@ final class VelocityShout {
         Set<VelocityNetworkMentions.Profile> targets = new LinkedHashSet<>();
         boolean[] mentionedAll = {false};
         if (message.valid(legacy)) {
-            Component body = formatMessage(message.text(legacy), directory, filter, targets,
-                allowMentionAll, allStartRgb, allEndRgb, mentionedAll);
+            Component body = NetworkMention.coloredBody(message.text(legacy), part ->
+                formatMessage(part, directory, filter, targets, allowMentionAll, allStartRgb, allEndRgb, mentionedAll));
             replacements.put(message.start(), new Replacement(message, MESSAGE_MARKER, body));
         }
         if (identity.valid(legacy) && !identity.overlaps(message) && NetworkMention.NAME.matcher(sender).matches()) {

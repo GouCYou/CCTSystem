@@ -354,7 +354,10 @@ final class JdbcMembershipService implements MembershipService {
     private CompletionStage<QuoteContext> context(UUID playerUuid, Instant now) {
         CompletionStage<List<MembershipTier>> catalog = store.catalog();
         CompletionStage<MembershipAccess> access = accessGateway.access(playerUuid);
-        CompletionStage<Status> sociallyBound = requireSocialBinding
+        boolean needsBindingLookup = requireSocialBinding || policies.stream().anyMatch(
+            t -> t.bindingOffers().stream().anyMatch(MembershipTierConfig.BindingOffer::enabled)
+        );
+        CompletionStage<Status> sociallyBound = needsBindingLookup
             ? store.sociallyBound(playerUuid)
             : CompletableFuture.completedFuture(new Status(false,false));
         CompletionStage<AccessContext> membership = access.thenCompose(membershipAccess ->

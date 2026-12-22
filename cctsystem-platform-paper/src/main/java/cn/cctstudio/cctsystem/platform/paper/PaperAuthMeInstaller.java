@@ -21,6 +21,14 @@ final class PaperAuthMeInstaller {
     private PaperAuthMeInstaller() {
     }
 
+    static String registrationDate(String name) {
+        return AuthMeApi.getInstance().getPlayerInfo(name)
+            .map(player -> player.getRegistrationDate())
+            .filter(date -> date.isAfter(Instant.EPOCH))
+            .map(date -> date.atZone(java.time.ZoneId.of("Asia/Shanghai")).toLocalDate().toString())
+            .orElse("暂无记录");
+    }
+
     static void install(CctRuntime runtime) {
         runtime.providers().register(
             AuthMeProvider.KEY,

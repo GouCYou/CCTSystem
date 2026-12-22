@@ -31,6 +31,14 @@ public final class ConfigLoader {
             .setPropertyNamingStrategy(PropertyNamingStrategies.KEBAB_CASE);
     }
 
+    /** Copy only proxy settings from the shared template, without expanding environment secrets. */
+    public void writeProxyDefaults(java.io.InputStream template, Path target) throws IOException {
+        var root = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(template);
+        root.retain("network-id", "server-id", "node-id", "database", "bridge", "server-list", "vanish");
+        root.putArray("roles").add("proxy").add("network-authority").add("skin-authority");
+        Files.writeString(target, mapper.writeValueAsString(root), java.nio.file.StandardOpenOption.CREATE_NEW);
+    }
+
     public CctConfig load(Path path) {
         try {
             String source = Files.readString(path);

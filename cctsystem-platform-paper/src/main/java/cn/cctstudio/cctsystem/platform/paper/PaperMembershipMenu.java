@@ -68,6 +68,7 @@ final class PaperMembershipMenu implements Listener {
     private final PaperChatMention chatMention;
     private final Set<String> temporaryTiers;
     private final Set<String> bindingTiers;
+    private final Map<String, Integer> bindingOfferPrices;
     private final List<MembershipTier> configuredTiers;
     private final Set<UUID> inFlight = ConcurrentHashMap.newKeySet();
     private final Map<UUID, CompletableFuture<PersonalData>> personalLoads =
@@ -109,6 +110,20 @@ final class PaperMembershipMenu implements Listener {
         this.bindingTiers = config.membership().tiers().stream().filter(t -> t.bindingRequired())
             .map(MembershipTierConfig::key).collect(java.util.stream.Collectors.toSet());
         this.temporaryTiers=config.membership().tiers().stream().filter(MembershipTierConfig::allowTemporary).map(MembershipTierConfig::key).collect(java.util.stream.Collectors.toSet());
+        this.bindingOfferPrices = new HashMap<>();
+        for (MembershipTierConfig tierConfig : config.membership().tiers()) {
+            int maxOffBps = tierConfig.bindingOffers().stream()
+                .filter(MembershipTierConfig.BindingOffer::enabled)
+                .mapToInt(MembershipTierConfig.BindingOffer::offBps)
+                .max().orElse(0);
+            if (maxOffBps > 0 && tierConfig.pricePoints() > 0) {
+                int boundPrice = java.math.BigDecimal.valueOf(tierConfig.pricePoints())
+                    .multiply(java.math.BigDecimal.valueOf(10_000L - maxOffBps))
+                    .divide(java.math.BigDecimal.valueOf(10_000L), 0, java.math.RoundingMode.CEILING)
+                    .intValueExact();
+                this.bindingOfferPrices.put(tierConfig.key(), boundPrice);
+            }
+        }
         this.configuredTiers = config.membership().tiers().stream()
             .filter(MembershipTierConfig::enabled)
             .sorted(java.util.Comparator.comparingInt(MembershipTierConfig::priority))
@@ -208,7 +223,7 @@ final class PaperMembershipMenu implements Listener {
         if (holder instanceof MembershipHolder memberships) {
             if (memberships.applyingDiscount && (slot == memberships.discountSlot()
                 || "PURCHASE_MEMBERSHIP".equals(memberships.layout.actionAt(slot)))) {
-                player.sendMessage(messages.chat("discount-code.applying"));
+                player.sendMessage(messages.notice("discount-code.applying"));
                 return;
             }
             if (slot == memberships.discountSlot()) {
@@ -247,9 +262,9 @@ final class PaperMembershipMenu implements Listener {
             }
             if (!view.available()) {
                 boolean loading = view.unavailableCode() == null;
-                player.sendActionBar(loading
-                    ? messages.component("menus.membership.data-loading")
-                    : messages.component(errorPath(view.unavailableCode())));
+                player.sendMessage(loading
+                    ? messages.notice("menus.membership.data-loading")
+                    : messages.notice(errorPath(view.unavailableCode())));
                 return;
             }
             MembershipEntitlement active = memberships.summary == null
@@ -274,7 +289,7 @@ final class PaperMembershipMenu implements Listener {
             String action = confirm.layout.actionAt(slot);
             if ("CONFIRM_PURCHASE".equals(action)) {
                 if (confirm.quote == null) {
-                    player.sendActionBar(messages.component("menus.membership.price-loading"));
+                    player.sendMessage(messages.notice("menus.membership.price-loading"));
                 } else {
                     purchase(player, confirm);
                 }
@@ -339,7 +354,7 @@ final class PaperMembershipMenu implements Listener {
             if (failure != null) {
                 logFailure("Unable to refresh membership menu", failure);
                 if (player.getOpenInventory().getTopInventory() == holder.inventory) {
-                    player.sendActionBar(messages.component("menus.membership.load-failed"));
+                    player.sendMessage(messages.notice("menus.membership.load-failed"));
                 }
                 return;
             }
@@ -364,14 +379,9 @@ final class PaperMembershipMenu implements Listener {
         SocialNav.draw(inventory,player,0,holder.routes::put);
         community.heads.load(player,inventory,2,player.getUniqueId(),player.getName());
         var account = new ArrayList<Component>();
-        String rank=titles.primaryGroup(player);
-        if(PaperTitleService.weight(rank)<5)rank=titles.memberRank(player.getUniqueId());
-        account.add(CommunityMenus.text("&7Rank： &b"+switch(rank.toLowerCase(java.util.Locale.ROOT)){
-            case "vipp","vip_plus" -> "VIP&6+";
-            case "mvpp","mvp_plus" -> "MVP&c+";
-            case "default" -> "&7普通玩家";
-            default -> rank.toUpperCase(java.util.Locale.ROOT);
-        }));
+        String rank=RankGate.highest(titles.memberRank(player.getUniqueId()),
+            holder.summary == null || holder.summary.active() == null ? null : holder.summary.active().tier().key());
+        account.add(CommunityMenus.text("&7Rank： "+titles.rankLabel(rank)));
         account.addAll(accountLore(player,holder.summary,holder.points));
         account.add(Component.empty());
         account.add(CommunityMenus.text("&e点击打开点券商店！"));
@@ -392,8 +402,8 @@ final class PaperMembershipMenu implements Listener {
         if(mailbox.enabled())tile(holder,"mail","我的邮件","查看邮件与待领取的奖励");
         if(chatMention!=null)tile(holder,"mention","提及设置","设置聊天中的提及提醒");
         tile(holder,"close","关闭","返回游戏");
-        tile(holder,"store","点券商店","浏览会员和称号等商品。","","普通点券 &6"+points,
-            "限时点券 &b"+(stats==null?"…":stats[3]));
+        tile(holder,"store","点券商店","浏览会员和称号等商品.","","普通点券： &6"+points,
+            "限时点券： &b"+(stats==null?"…":stats[3]));
     }
 
     private void tile(PersonalHolder holder,String key,String title,String... lore){
@@ -426,16 +436,20 @@ final class PaperMembershipMenu implements Listener {
         List<Component> info = new ArrayList<>();
         var active = holder.summary == null ? null : holder.summary.active();
         if (active == null) {
-            info.add(CommunityMenus.text(holder.summary == null ? "&7会员信息加载中…" : "&7当前会员  &f未开通"));
+            info.add(CommunityMenus.text(holder.summary == null ? "&7会员信息加载中…" : "&7当前会员： &f未开通"));
         } else {
-            info.add(CommunityMenus.text("&7当前会员  ").append(titles.tierTitle(active.tier())));
-            info.add(CommunityMenus.text("&7剩余时间  &a" + remaining(active)));
-            info.add(CommunityMenus.text("&7到期时间  &f" + date(active.expiresAt())));
+            info.add(CommunityMenus.text("&7当前会员： ").append(titles.tierTitle(active.tier())));
+            info.add(CommunityMenus.text("&7剩余时间： &a" + remaining(active)));
+            info.add(CommunityMenus.text("&7到期时间： &f" + date(active.expiresAt())));
         }
         info.add(Component.empty());
-        info.add(CommunityMenus.text("&7普通点券  &6" + (holder.points == null ? "…" : integer(holder.points))));
-        info.add(CommunityMenus.text("&7限时点券  &b" + (holder.temporaryBalance == null
+        info.add(CommunityMenus.text("&7普通点券： &6" + (holder.points == null ? "…" : integer(holder.points))));
+        info.add(CommunityMenus.text("&7限时点券： &b" + (holder.temporaryBalance == null
             ? CommunityMenus.temporary.getOrDefault(player.getUniqueId(), "…") : holder.temporaryBalance)));
+        if (!temporaryTiers.isEmpty()) {
+            info.add(Component.empty());
+            info.add(CommunityMenus.text("&7支持限时点券的会员优先使用即将到期的点券"));
+        }
         inventory.setItem(profile, playerHead(player, info));
         community.heads.load(player, inventory, profile, player.getUniqueId(), player.getName());
         for (MembershipMenuTier view : holder.tiers) {
@@ -462,7 +476,7 @@ final class PaperMembershipMenu implements Listener {
             messages.component(holder.applyingDiscount ? "discount-code.applying" : "discount-code.title"),
             holder.applyingDiscount ? List.of() : holder.discountCode == null
                 ? List.of(CommunityMenus.text("&e点击输入折扣码！"))
-                : List.of(CommunityMenus.text("&a已应用  ").append(Component.text(holder.discountCode)),
+                : List.of(CommunityMenus.text("&a已应用： ").append(Component.text(holder.discountCode)),
                     CommunityMenus.text("&7点击修改，留空可清除"))));
     }
 
@@ -473,6 +487,11 @@ final class PaperMembershipMenu implements Listener {
         lore.add(messages.component("menus.account.points", Map.of(
             "value", points == null ? messages.raw("menus.account.loading") : integer(points)
         )));
+        if (community != null) {
+            String[] stats = community.profiles.get(player.getUniqueId());
+            String temp = stats != null ? stats[3] : CommunityMenus.temporary.getOrDefault(player.getUniqueId(), "…");
+            lore.add(CommunityMenus.text("&7限时点券： &b" + temp));
+        }
         if (summary == null) {
             lore.add(messages.component("menus.account.membership", Map.of(
                 "value", messages.raw("menus.account.loading")
@@ -481,6 +500,7 @@ final class PaperMembershipMenu implements Listener {
             lore.add(messages.component("menus.account.membership", Map.of(
                 "value", messages.raw("menus.account.no-membership")
             )));
+            lore.add(messages.component("menus.account.expiry", Map.of("value", "无")));
         } else {
             lore.add(messages.component("menus.account.membership", Map.of(
                 "value", summary.active().tier().displayName()
@@ -513,10 +533,20 @@ final class PaperMembershipMenu implements Listener {
             boolean loading = view.unavailableCode() == null;
             lore.add(loading
                 ? messages.component("menus.membership.price-loading")
-                : messages.component(errorPath(view.unavailableCode())));
+                : messages.notice(errorPath(view.unavailableCode())));
         } else {
             lore.add(price(view.quote()));
-            if(temporaryTiers.contains(tier.key()))lore.add(CommunityMenus.text("&a支持限时点券"));
+            lore.add(temporaryTiers.contains(tier.key())
+                ? CommunityMenus.text("&a支持限时点券")
+                : CommunityMenus.text("&7仅限普通点券"));
+            Integer boundOfferPrice = bindingOfferPrices.get(tier.key());
+            if (boundOfferPrice != null && !hideCodeDetails) {
+                if (view.quote().promotionOffBps() <= 0) {
+                    lore.add(CommunityMenus.text("&7绑定账号专享价： &a" + boundOfferPrice + " 点券"));
+                } else if (view.quote().promotionId() == null) {
+                    lore.add(CommunityMenus.text("&a已享绑定账号专享价"));
+                }
+            }
             lore.add(messages.component("menus.membership.duration", Map.of(
                 "days", tier.durationDays()
             )));
@@ -536,7 +566,7 @@ final class PaperMembershipMenu implements Listener {
                 "time", remaining(owned)
             )));
         }
-        if (bindingTiers.contains(tier.key())) lore.add(CommunityMenus.text("&7购买条件  &f已绑定账号"));
+        if (bindingTiers.contains(tier.key())) lore.add(CommunityMenus.text("&7购买条件： &f已绑定账号"));
         lore.add(Component.empty());
         if (view.available()) {
             MembershipEntitlement active = summary == null ? null : summary.active();
@@ -627,7 +657,7 @@ final class PaperMembershipMenu implements Listener {
                 if (failure != null) {
                     logFailure("Unable to prepare membership quote", failure);
                     if (player.getOpenInventory().getTopInventory() == holder.inventory) {
-                        player.sendActionBar(messages.component(errorPath(failure)));
+                        player.sendMessage(messages.notice(errorPath(failure)));
                         openMemberships(player);
                     }
                     return;
@@ -664,7 +694,9 @@ final class PaperMembershipMenu implements Listener {
         } else {
             List<Component> lore = new ArrayList<>();
             lore.add(price(holder.quote));
-            if(temporaryTiers.contains(holder.quote.targetTier().key()))lore.add(CommunityMenus.text("&a支持限时点券"));
+            lore.add(temporaryTiers.contains(holder.quote.targetTier().key())
+                ? CommunityMenus.text("&a支持限时点券")
+                : CommunityMenus.text("&7仅限普通点券"));
             if (holder.quote.upgradeCreditPoints() > 0) {
                 lore.add(messages.component("menus.confirmation.credit", Map.of(
                     "points", holder.quote.upgradeCreditPoints()
@@ -686,7 +718,7 @@ final class PaperMembershipMenu implements Listener {
 
     private void purchase(Player player, ConfirmHolder holder) {
         if (!inFlight.add(player.getUniqueId())) {
-            player.sendActionBar(messages.component("menus.confirmation.processing"));
+            player.sendMessage(messages.notice("menus.confirmation.processing"));
             return;
         }
         Services services = services(player);
@@ -703,7 +735,7 @@ final class PaperMembershipMenu implements Listener {
             if (!ready(player)) return;
             if (failure != null) {
                 logFailure("Membership purchase failed", failure);
-                player.sendMessage(messages.chat(errorPath(failure)));
+                player.sendMessage(messages.notice(errorPath(failure)));
                 return;
             }
             showPurchaseResult(player, order);
@@ -719,12 +751,12 @@ final class PaperMembershipMenu implements Listener {
             )));
             openMemberships(player);
         } else if (order.status() == MembershipOrderStatus.COMPENSATED) {
-            player.sendMessage(messages.chat("menus.confirmation.compensated"));
+            player.sendMessage(messages.notice("menus.confirmation.compensated"));
         } else if (order.status() == MembershipOrderStatus.REVIEW_REQUIRED
             || order.status() == MembershipOrderStatus.COMPENSATION_PENDING) {
-            player.sendMessage(messages.chat("menus.confirmation.review-required"));
+            player.sendMessage(messages.notice("menus.confirmation.review-required"));
         } else {
-            player.sendMessage(messages.chat(errorPath(order.errorCode())));
+            player.sendMessage(messages.notice(errorPath(order.errorCode())));
         }
     }
 
@@ -732,7 +764,7 @@ final class PaperMembershipMenu implements Listener {
         MembershipService memberships = providers.find(MembershipServiceProvider.KEY).orElse(null);
         PointsService points = providers.find(PointsServiceProvider.KEY).orElse(null);
         if (memberships == null || points == null) {
-            player.sendMessage(messages.chat("menus.confirmation.service-unavailable"));
+            player.sendMessage(messages.notice("menus.confirmation.service-unavailable"));
             return null;
         }
         return new Services(memberships, points);
@@ -1042,7 +1074,7 @@ final class PaperMembershipMenu implements Listener {
         String input=session.view.getRenameText();
         String code=input==null ? "" : java.text.Normalizer.normalize(input.trim(),java.text.Normalizer.Form.NFC);
         if(!code.isEmpty() && !code.matches("[\\p{L}\\p{N}_-]{1,32}")) {
-            player.sendMessage(messages.chat("discount-code.invalid")); return true;
+            player.sendMessage(messages.notice("discount-code.invalid")); return true;
         }
         session.applying = true;
         plugin.getServer().getScheduler().runTask(plugin, () -> {
@@ -1058,7 +1090,7 @@ final class PaperMembershipMenu implements Listener {
             if (player.getOpenInventory().getTopInventory() != holder.inventory) {
                 holder.applyingDiscount = false;
                 session.applying = false;
-                player.sendMessage(messages.chat("discount-code.service-unavailable"));
+                player.sendMessage(messages.notice("discount-code.service-unavailable"));
                 return;
             }
             Services services = services(player);
@@ -1096,7 +1128,7 @@ final class PaperMembershipMenu implements Listener {
                 } else {
                     String error = bridgeUnavailable ? "discount-code.service-unavailable" : errorPath(failure);
                     if (!error.equals("discount-code.invalid")) logFailure("Unable to apply membership discount", failure);
-                    player.sendMessage(messages.chat(error));
+                    player.sendMessage(messages.notice(error));
                 }
                 renderMembership(player, holder);
             }));

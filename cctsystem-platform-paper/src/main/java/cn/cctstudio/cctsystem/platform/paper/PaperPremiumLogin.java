@@ -232,7 +232,7 @@ final class PaperPremiumLogin implements Listener {
                     && !SocialBindingLookup.isBound(runtime.providers().find(DatabaseProvider.KEY).orElseThrow(),
                         session.playerUuid())) {
                     plugin.getServer().getScheduler().runTask(plugin, () -> {
-                        if (player.isOnline()) player.sendMessage(green("请先绑定 QQ 或 Discord，再绑定 Java 正版账号。"));
+                        if (player.isOnline()) player.sendMessage(green("请先绑定 QQ 或 Discord，再绑定 Java 正版账号."));
                     });
                     return true;
                 }
@@ -244,9 +244,9 @@ final class PaperPremiumLogin implements Listener {
                             session.playerUuid());
                     plugin.getServer().getScheduler().runTask(plugin, () -> {
                         if (!player.isOnline()) return;
-                        player.sendMessage(green("正版账号已绑定。以后使用正版客户端连接原地址即可免密登录。"));
+                        player.sendMessage(green("正版账号已绑定.以后使用正版客户端连接原地址即可免密登录."));
                         if (membershipOnHold) {
-                            player.sendMessage(green("绑定 QQ 或 Discord 后，正版赠送的会员会自动发放。"));
+                            player.sendMessage(green("绑定 QQ 或 Discord 后，正版赠送的会员会自动发放."));
                         }
                     });
                 }
@@ -258,8 +258,8 @@ final class PaperPremiumLogin implements Listener {
                 }
                 plugin.getServer().getScheduler().runTask(plugin, () -> {
                     if (player.isOnline()) player.sendMessage(green(failure != null
-                        ? "正版账号绑定暂不可用，请稍后从正版入口重新登录。"
-                        : "此正版账号或游戏账号已有绑定。请用原来的游戏名称登录，或联系管理员。"));
+                        ? "正版账号绑定暂不可用，请稍后从正版入口重新登录."
+                        : "此正版账号或游戏账号已有绑定.请用原来的游戏名称登录，或联系管理员."));
                 });
             }));
         }

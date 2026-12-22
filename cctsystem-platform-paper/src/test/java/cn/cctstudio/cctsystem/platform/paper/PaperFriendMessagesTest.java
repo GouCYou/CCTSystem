@@ -33,5 +33,7 @@ final class PaperFriendMessagesTest {
         assertEquals("reply", PaperFriendMessages.baseCommand("/cmi:reply hi"));
         assertFalse(PaperFriendMessages.isPrivateMessageCommand("/cct friends"));
         assertFalse(PaperFriendMessages.isPrivateMessageCommand("/party invite Alex"));
+        assertFalse(PaperFriendMessages.isPrivateMessageCommand("/em"));
+        assertFalse(PaperFriendMessages.isPrivateMessageCommand("/em menu"));
     }
 }

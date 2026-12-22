@@ -52,7 +52,8 @@ final class PaperMenus {
                 var bundled=YamlConfiguration.loadConfiguration(
                     new InputStreamReader(input, StandardCharsets.UTF_8)
                 );
-                if (id.equals("personal") && !yaml.isSet("items.store")) yaml=bundled;
+                if (id.equals("exchange") && yaml.getInt("rows") != 6) yaml=bundled;
+                else if (id.equals("personal") && !yaml.isSet("items.store")) yaml=bundled;
                 else yaml.setDefaults(bundled);
             }
         } catch (java.io.IOException ignored) {
@@ -77,6 +78,9 @@ final class PaperMenus {
                 if (id.equals("personal") && itemId.equals("mention") && !yaml.isSet("items.mention")) continue;
                 String base = "items." + itemId + ".";
                 int slot = yaml.getInt(base + "slot", -1);
+                if (id.equals("exchange") && ((slot>=2 && slot<=6) || (slot>=9 && slot<=17))) {
+                    throw new IllegalArgumentException("Exchange item overlaps navigation: " + itemId);
+                }
                 if (slot < 0 || slot >= size) {
                     throw new IllegalArgumentException(
                         id + " menu item has invalid slot: " + itemId

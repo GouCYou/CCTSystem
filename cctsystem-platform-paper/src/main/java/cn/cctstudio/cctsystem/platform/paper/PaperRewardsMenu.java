@@ -56,6 +56,7 @@ final class PaperRewardsMenu implements Listener {
     private final PaperMenus menus;
     private final PaperLuckPermsTitles titles;
     private final String serverId;
+    volatile GadgetsMenuBridge gadgets;
     private final Map<UUID, Map<String, RewardState>> cache = new ConcurrentHashMap<>();
     private final Map<UUID, CompletableFuture<Map<String, RewardState>>> loads =
         new ConcurrentHashMap<>();
@@ -120,7 +121,7 @@ final class PaperRewardsMenu implements Listener {
         RewardDefinition reward = holder.definitions.get(holder.layout.valueAt(event.getRawSlot()));
         if (reward == null) return;
         if (!holder.loaded) {
-            player.sendActionBar(messages.component("rewards.loading"));
+            player.sendMessage(messages.notice("rewards.loading"));
             return;
         }
         claim(player, holder, reward);
@@ -146,7 +147,7 @@ final class PaperRewardsMenu implements Listener {
             if (!player.isOnline()) return;
             if (failure != null) {
                 logger.warn("Unable to load rewards for " + uuid, unwrap(failure));
-                player.sendActionBar(messages.component("rewards.service-unavailable"));
+                player.sendMessage(messages.notice("rewards.service-unavailable"));
                 return;
             }
             cache.put(uuid, states);
@@ -197,20 +198,20 @@ final class PaperRewardsMenu implements Listener {
 
     private void claim(Player player, RewardsHolder holder, RewardDefinition reward) {
         if (!reward.permission().isBlank() && !player.hasPermission(reward.permission())) {
-            player.sendActionBar(messages.component("rewards.no-permission"));
+            player.sendMessage(messages.notice("rewards.no-permission"));
             return;
         }
         RewardState current = holder.states.get(reward.key());
         if (current != null && !current.available(Instant.now())) {
-            player.sendActionBar(messages.component("rewards.already-claimed"));
+            player.sendMessage(messages.notice("rewards.already-claimed"));
             return;
         }
         if (claims.containsKey(player.getUniqueId())) {
-            player.sendActionBar(messages.component("rewards.processing"));
+            player.sendMessage(messages.notice("rewards.processing"));
             return;
         }
         UUID transactionId = UUID.randomUUID();
-        player.sendActionBar(messages.component("rewards.processing"));
+        player.sendMessage(messages.notice("rewards.processing"));
         CompletableFuture<Reservation> reservation = CompletableFuture.supplyAsync(
             () -> reserve(player.getUniqueId(), reward, transactionId), blockingExecutor
         );
@@ -219,12 +220,12 @@ final class PaperRewardsMenu implements Listener {
             if (failure != null) {
                 finishClaim(player, holder, reservation);
                 logger.warn("Unable to reserve reward " + reward.key(), unwrap(failure));
-                player.sendMessage(messages.chat("rewards.failed"));
+                player.sendMessage(messages.notice("rewards.failed"));
                 return;
             }
             if (!reserved.accepted()) {
                 finishClaim(player, holder, reservation);
-                player.sendActionBar(messages.component("rewards.already-claimed"));
+                player.sendMessage(messages.notice("rewards.already-claimed"));
                 refresh(player, holder);
                 return;
             }
@@ -240,7 +241,7 @@ final class PaperRewardsMenu implements Listener {
                     if (completionFailure != null) logger.warn(
                         "Unable to finalize reward " + reward.key(), unwrap(completionFailure)
                     );
-                    player.sendMessage(messages.chat(delivered
+                    player.sendMessage(messages.notice(delivered
                         ? "rewards.failed" : "rewards.provider-unavailable"));
                 } else {
                     player.sendMessage(messages.chat("rewards.completed"));
@@ -367,6 +368,24 @@ final class PaperRewardsMenu implements Listener {
 
     private boolean deliver(Player player, RewardDefinition reward) {
         if (!plugin.getServer().getPluginManager().isPluginEnabled("GadgetsMenu")) return false;
+        GadgetsMenuBridge bridge = this.gadgets;
+        if (bridge != null) {
+            // 与邮件附件交付共享逐玩家串行锁，避免同时加尘干扰前后快照核验。
+            bridge.runSerially(player.getUniqueId(), () -> {
+                var f = new CompletableFuture<Boolean>();
+                main(() -> {
+                    boolean ok = dispatchRewardCommands(player, reward);
+                    f.complete(ok);
+                });
+                return f;
+            });
+            return true;
+        }
+        return dispatchRewardCommands(player, reward);
+    }
+
+    private boolean dispatchRewardCommands(Player player, RewardDefinition reward) {
+        if (!player.isOnline() || !plugin.getServer().getPluginManager().isPluginEnabled("GadgetsMenu")) return false;
         for (String command : reward.commands()) {
             String rendered = command.replace("{player}", player.getName());
             if (!plugin.getServer().dispatchCommand(plugin.getServer().getConsoleSender(), rendered)) {

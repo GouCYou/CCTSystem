@@ -89,7 +89,7 @@ final class PartyLifecycle {
             }
             try(var notify=c.prepareStatement("""
                 INSERT INTO cct_social_inbox(uid,message,expires)
-                VALUES(?,'派对在线人数不足两人，已自动解散。',UTC_TIMESTAMP()+INTERVAL 30 SECOND)
+                VALUES(?,'派对在线人数不足两人，已自动解散.',UTC_TIMESTAMP()+INTERVAL 30 SECOND)
                 """)){
                 notify.setString(1,active.getFirst());
                 notify.executeUpdate();
