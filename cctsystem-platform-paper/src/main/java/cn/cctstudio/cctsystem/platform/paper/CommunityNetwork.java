@@ -184,7 +184,7 @@ final class CommunityNetwork implements Listener {
         return cleaned.length()>48?cleaned.substring(0,48):cleaned;
     }
     static final List<String> NODE_ORDER=List.of("lobby","survival","creative","parkour","duel","duels");
-    static final List<String> STATUS_NODE_ORDER=List.of("lobby","survival","creative","parkour","duel","duels","login");
+    static final List<String> STATUS_NODE_ORDER=List.of("survival","creative","duel","parkour","login","lobby");
     record NodeMetrics(double tps1m,double tps5m,double tps15m,double mspt,int usedMb,int allocMb,int maxMb){}
     static double clampTps(double v){
         return Double.isFinite(v)?Math.max(0.0,Math.min(20.0,v)):0.0;
@@ -224,13 +224,13 @@ final class CommunityNetwork implements Listener {
             WHERE updated>UTC_TIMESTAMP(3)-INTERVAL 35 SECOND
             ORDER BY node
             """);
-        if(entries.isEmpty())return "暂无记录.";
         Map<String,String[]> byNode=new LinkedHashMap<>();
-        for(String known:STATUS_NODE_ORDER)byNode.put(known,null);
+        for(String known:STATUS_NODE_ORDER)byNode.put(known,new String[]{known,"OFFLINE"});
         for(var row:entries){
             String nodeName=row[0];
+            String canonical=nodeName.equals("duels")?"duel":nodeName;
             String[] formatted=new String[]{
-                nodeName,
+                canonical,
                 formatDecimal(clampTps(Double.parseDouble(row[1]))),
                 formatDecimal(clampTps(Double.parseDouble(row[2]))),
                 formatDecimal(clampTps(Double.parseDouble(row[3]))),
@@ -238,13 +238,9 @@ final class CommunityNetwork implements Listener {
                 row[5],
                 row[6]
             };
-            byNode.put(nodeName,formatted);
+            byNode.put(canonical,formatted);
         }
-        List<String[]> result=new ArrayList<>();
-        for(var value:byNode.values()){
-            if(value!=null)result.add(value);
-        }
-        return lines(result);
+        return lines(new ArrayList<>(byNode.values()));
     }
     static String rankDisplay(String rank){
         String key=RankGate.normalize(rank);
