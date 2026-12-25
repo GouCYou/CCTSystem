@@ -96,8 +96,12 @@ class PaperPromotionAdminCommandTest {
         CommandSender sender = senderWithPermission(true);
 
         assertEquals(
-            List.of("help", "reload", "member", "discount", "discountcode", "redeem", "mail", "prefix", "suffix", "wallet", "exchange", "progression"),
+            List.of("help", "store", "reload", "member", "discount", "discountcode", "redeem", "mail", "prefix", "suffix", "wallet", "exchange", "progression"),
             admin.onTabComplete(sender, null, "cctadmin", new String[] {""})
+        );
+        assertEquals(
+            List.of("reload"),
+            admin.onTabComplete(sender, null, "cctadmin", new String[] {"store", ""})
         );
         assertEquals(
             List.of("discount", "discountcode"),

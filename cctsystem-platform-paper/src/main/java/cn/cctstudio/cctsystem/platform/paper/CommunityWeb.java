@@ -16,7 +16,8 @@ final class CommunityWeb {
     record Product(
         String sku, String section, String name, String icon, int price, boolean temporary,
         String type, String value, String requiredRank,
-        String boxType, String paymentPolicy, String weeklyGroup, int weeklyLimit, int weeklyUnits, String ruleVersion
+        String boxType, String paymentPolicy, String weeklyGroup, int weeklyLimit, int weeklyUnits, String ruleVersion,
+        List<String> description
     ) {
         Product {
             if (paymentPolicy == null || paymentPolicy.isBlank()) {
@@ -27,11 +28,18 @@ final class CommunityWeb {
             if (POLICY_ACTIVITY_ONLY.equals(paymentPolicy)) temporary = false;
             if (weeklyGroup != null && weeklyGroup.isBlank()) weeklyGroup = null;
             if (boxType != null && boxType.isBlank()) boxType = null;
+            description = description == null ? List.of() : List.copyOf(description);
+        }
+        Product(String sku, String section, String name, String icon, int price, boolean temporary,
+                String type, String value, String requiredRank,
+                String boxType, String paymentPolicy, String weeklyGroup, int weeklyLimit, int weeklyUnits, String ruleVersion) {
+            this(sku, section, name, icon, price, temporary, type, value, requiredRank,
+                boxType, paymentPolicy, weeklyGroup, weeklyLimit, weeklyUnits, ruleVersion, List.of());
         }
         Product(String sku, String section, String name, String icon, int price, boolean temporary,
                 String type, String value, String requiredRank) {
             this(sku, section, name, icon, price, temporary, type, value, requiredRank,
-                null, temporary ? POLICY_ALLOW_TEMPORARY : POLICY_STANDARD, null, 0, 0, null);
+                null, temporary ? POLICY_ALLOW_TEMPORARY : POLICY_STANDARD, null, 0, 0, null, List.of());
         }
         Product(String sku,String section,String name,String icon,int price,boolean temporary,String type,String value){
             this(sku,section,name,icon,price,temporary,type,value,"default");
@@ -47,29 +55,23 @@ final class CommunityWeb {
     private static UUID hash(String text) { return UUID.nameUUIDFromBytes(text.getBytes(StandardCharsets.UTF_8)); }
 
     static Map<String,Product> catalog(CommunityMenus menus) {
+        return catalog(menus.storeSnapshot, menus.progression == null ? null : menus.progression.ruleVersion);
+    }
+
+    static Map<String,Product> catalog(StoreCatalogStore.StoreSnapshot snapshot, String ruleVersion) {
         var catalog = new LinkedHashMap<String,Product>();
-        var cfg = menus.config;
-        for (String section : menus.keys("sections")) {
-            String root = "sections." + section + ".";
-            if (!cfg.getBoolean(root+"enabled", true) || "membership".equals(cfg.getString(root+"action"))) continue;
-            for (String id : menus.keys(root+"products")) {
-                String base = root+"products."+id+".";
-                if (!cfg.getBoolean(base+"enabled",true)) continue;
-                boolean allowTemp = cfg.getBoolean(base+"allow-temporary");
-                String policy = cfg.getString(base+"payment-policy", allowTemp ? POLICY_ALLOW_TEMPORARY : POLICY_STANDARD);
+        if (snapshot == null) return Collections.unmodifiableMap(catalog);
+        for (var section : snapshot.sections()) {
+            if (!section.enabled() || section.isMembership()) continue;
+            for (var prod : snapshot.productsOf(section.id(), false)) {
+                if (!prod.validForSale()) continue;
                 var product = new Product(
-                    section+"."+id, cfg.getString(root+"name",section), cfg.getString(base+"name",id),
-                    menus.icon(base).name(), cfg.getInt(base+"price"), allowTemp,
-                    cfg.getString(base+"type",""), cfg.getString(base+"value",""), menus.requiredRank(base),
-                    cfg.getString(base+"box-type", null), policy,
-                    cfg.getString(base+"weekly-group", null), cfg.getInt(base+"weekly-limit", 0),
-                    cfg.getInt(base+"weekly-units", 1),
-                    menus.progression == null ? null : menus.progression.ruleVersion
+                    prod.sku(), section.name(), prod.name(), prod.icon(), prod.price(), prod.allowTemporary(),
+                    prod.type(), prod.value(), prod.requiredRank(),
+                    prod.boxType(), prod.paymentPolicy(), prod.weeklyGroup(), prod.weeklyLimit(), prod.weeklyUnits(),
+                    ruleVersion, prod.description()
                 );
-                if (product.price()>0 && product.sku().matches("[a-zA-Z0-9_-]{1,60}\\.[a-zA-Z0-9_-]{1,60}")
-                    && Set.of("PREFIX","SUFFIX","MYSTERY_DUST","SURVIVAL_COINS","MYSTERY_BOX").contains(product.type())
-                    && !product.value().isBlank() && (Set.of("PREFIX","SUFFIX").contains(product.type()) ||
-                        product.value().matches("[1-9][0-9]{0,6}"))) catalog.put(product.sku(),product);
+                catalog.put(product.sku(), product);
             }
         }
         return Collections.unmodifiableMap(catalog);
@@ -164,11 +166,15 @@ final class CommunityWeb {
             plots.addObject().put("id",row[0]).put("likes",Integer.parseInt(row[1]));
         var products=out.putArray("products");
         String rank=RankGate.active(c,UUID.fromString(uid));
-        for(var p:catalog) products.addObject().put("sku",p.sku()).put("section",p.section()).put("name",p.name())
-            .put("icon",p.icon()).put("price",p.price()).put("temporary",p.temporary()).put("revision",p.revision())
-            .put("requiredRank",p.requiredRank()).put("eligible",RankGate.allows(rank,p.requiredRank())).put("type",p.type()).put("value",p.value())
-            .put("paymentPolicy",p.paymentPolicy()).put("weeklyLimit",p.weeklyLimit()).put("weeklyUnits",p.weeklyUnits())
-            .put("boxType",p.boxType()==null?"":p.boxType());
+        for(var p:catalog){
+            var node=products.addObject().put("sku",p.sku()).put("section",p.section()).put("name",p.name())
+                .put("icon",p.icon()).put("price",p.price()).put("temporary",p.temporary()).put("revision",p.revision())
+                .put("requiredRank",p.requiredRank()).put("eligible",RankGate.allows(rank,p.requiredRank())).put("type",p.type()).put("value",p.value())
+                .put("paymentPolicy",p.paymentPolicy()).put("weeklyLimit",p.weeklyLimit()).put("weeklyUnits",p.weeklyUnits())
+                .put("boxType",p.boxType()==null?"":p.boxType());
+            var descArr=node.putArray("description");
+            for(String line:p.description())descArr.add(line);
+        }
         var orders=out.putArray("orders");
         for(var row:rows(c,"SELECT sku,price,permanent,state,delivery_state FROM cct_shop_orders WHERE uid=? ORDER BY created DESC,id DESC LIMIT 10",uid))
             orders.addObject().put("sku",row[0]).put("price",Integer.parseInt(row[1])).put("permanent",Integer.parseInt(row[2]))

@@ -35,7 +35,12 @@ final class CommunityMenus implements Listener {
     final CommunityGroups groups;
     volatile YamlConfiguration config;
     volatile ProgressionConfig progression=ProgressionConfig.defaults();
+    volatile StoreCatalogStore.StoreSnapshot storeSnapshot=StoreCatalogStore.StoreSnapshot.EMPTY;
     volatile Map<String,CommunityWeb.Product> catalog=Map.of();
+    final StoreAdminEditor storeEditor;
+    final PaperGiftMenu giftMenu;
+    private final java.util.concurrent.atomic.AtomicBoolean storeSyncing=new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile boolean storeSeeded;
     EventSpool spool;
     ActivityTracker activityTracker;
     PaperMailbox mailbox;
@@ -63,13 +68,23 @@ final class CommunityMenus implements Listener {
             + " shadow=" + progression.shadowMode + " hash=" + progression.configHash.substring(0, 12));
         modified=file.lastModified();
         config=YamlConfiguration.loadConfiguration(file);
+        storeSnapshot=StoreCatalogStore.fromYaml(config);
         catalog=CommunityWeb.catalog(this);
+        this.storeEditor=new StoreAdminEditor(this);
+        this.giftMenu=new PaperGiftMenu(this);
+        if(db.runtime.config().database().enabled()){
+            Bukkit.getScheduler().runTaskLater(plugin,()->syncStoreFromDb(true,true,null),20L);
+        }
         Bukkit.getScheduler().runTaskTimer(plugin,()->{
             long stamp=storeFile.lastModified();
-            if(stamp==modified)return;
-            modified=stamp;
-            try {reloadStore();}
-            catch(RuntimeException failure){plugin.getLogger().log(java.util.logging.Level.WARNING,"商店配置无效，已保留原商品",failure);}
+            if(stamp!=modified){
+                modified=stamp;
+                try {config=readStore(storeFile);}
+                catch(RuntimeException failure){plugin.getLogger().log(java.util.logging.Level.WARNING,"store.yml 非商店配置无效，已保留原配置",failure);}
+            }
+            if(db.runtime.config().database().enabled()){
+                syncStoreFromDb(!storeSeeded,!storeSeeded,null);
+            }
         },100L,100L);
         var styles=new LinkedHashMap<String,Style>();
         for(String key:keys("guild.styles")){
@@ -139,12 +154,46 @@ final class CommunityMenus implements Listener {
     void reloadStore(){
         long stamp=storeFile.lastModified();
         var next=readStore(storeFile);
-        var old=config;
         config=next;
-        try {catalog=CommunityWeb.catalog(this);}
-        catch(RuntimeException ex){config=old;throw ex;}
         modified=stamp;
+        if(db.runtime.config().database().enabled()){
+            syncStoreFromDb(true,true,null);
+        }else{
+            applyStoreSnapshot(StoreCatalogStore.fromYaml(next),true);
+        }
+    }
+    void syncStoreFromDb(boolean seedIfEmpty,boolean force,Runnable after){
+        if(db.runtime.providers().find(cn.cctstudio.cctsystem.storage.mysql.DatabaseProvider.KEY).isEmpty()){
+            if(after!=null)Bukkit.getScheduler().runTask(plugin,after);
+            return;
+        }
+        if(!storeSyncing.compareAndSet(false,true))return;
+        long currentVersion=storeSnapshot.version();
+        db.tx(c->{
+            if(seedIfEmpty)return StoreCatalogStore.seedIfEmptyAndLoad(c,config,"seed");
+            if(!force&&currentVersion>0&&StoreCatalogStore.readVersion(c)==currentVersion)return null;
+            return StoreCatalogStore.load(c);
+        }).whenComplete((snapshot,error)->{
+            storeSyncing.set(false);
+            if(!plugin.isEnabled())return;
+            if(error!=null){
+                plugin.getLogger().log(java.util.logging.Level.WARNING,"同步商店目录失败，暂保留当前缓存",error);
+                if(after!=null)Bukkit.getScheduler().runTask(plugin,after);
+                return;
+            }
+            if(seedIfEmpty)storeSeeded=true;
+            Bukkit.getScheduler().runTask(plugin,()->{
+                if(snapshot!=null)applyStoreSnapshot(snapshot,true);
+                if(after!=null)after.run();
+            });
+        });
+    }
+    void applyStoreSnapshot(StoreCatalogStore.StoreSnapshot snapshot,boolean refreshViewers){
+        if(snapshot==null)return;
+        storeSnapshot=snapshot;
+        catalog=CommunityWeb.catalog(this);
         plugin.updateStoreRanks(this);
+        if(!refreshViewers)return;
         for(Player viewer:Bukkit.getOnlinePlayers()){
             if(viewer.getOpenInventory().getTopInventory().getHolder(false) instanceof Page g && g.storePage){
                 g.used=true;
@@ -398,6 +447,15 @@ final class CommunityMenus implements Listener {
         return SocialChat.coloredId(name,prefix);
     }
     void socialMessage(Player player,String raw){
+        if(raw.startsWith("@gift|")){
+            String senderName=raw.substring(6).strip();
+            if(senderName.isEmpty())return;
+            async(player,db.tx(c->SocialDirectory.read(c,List.of(senderName)).get(senderName)),profile->{
+                String display=profile==null?"&f"+senderName:coloredName(profile.name(),profile.rank(),profile.exclusive());
+                player.sendMessage(text("&d&l收到礼物  "+display+" &e赠送了你 &61 份神秘礼物 &7(内含 5 个赠礼神秘箱)&e，返回大厅即可自动到账开启！"));
+            });
+            return;
+        }
         if(raw.startsWith("@travel|")){
             String[] parts=raw.split("[|]",-1);
             if(parts.length!=4)return;
@@ -692,6 +750,12 @@ final class CommunityMenus implements Listener {
             g.cmd(24,Material.PAPER,"清除备注","friends note "+name,name);
             g.danger(30,Material.IRON_BARS,"屏蔽玩家","friends block "+name,"friends","屏蔽 "+name+" 将同时删除好友关系");
             g.danger(32,Material.BARRIER,"删除好友","friends remove "+name,"friends",name);
+            g.inv.setItem(40,StoreIconHelper.createIconItem(
+                StoreIconHelper.GIFT_HEAD_ICON,
+                "&d赠送神秘礼物",
+                List.of("向 " + name + " 赠送 1 份神秘礼物", "对方将获得 5 个随机 1~5 星赠礼神秘箱", "支持在线与离线好友", "", "&e点击赠送！")
+            ));
+            g.buttons.put(40,()->giftMenu.openByName(p,name));
         }
         g.cmd(49,Material.ARROW,"返回好友列表","friends");g.show();
     }
@@ -758,25 +822,95 @@ final class CommunityMenus implements Listener {
     @EventHandler public void drag(InventoryDragEvent e){
         if(e.getView().getTopInventory().getHolder(false) instanceof Page||prompts.containsKey(e.getWhoClicked().getUniqueId()))e.setCancelled(true);
     }
-    void confirm(Player p,String label,Purchase item){
-        Page g=new Page(p,"确认购买");
-        g.storePage=true;
-        var version=config;
-        var lore=new ArrayList<String>();
-        lore.add("价格： &e"+item.price()+" 点券");
-        lore.add(item.temp()?"&a支持限时点券":"仅限普通点券");
-        if(item.weeklyGroup()!=null&&item.weeklyLimit()>0)lore.add("周限购： 每周最多 &e"+item.weeklyLimit()+" &7（本次占 "+item.weeklyUnits()+"）");
-        if(Set.of("MYSTERY_BOX","MYSTERY_DUST").contains(item.type()))lore.add("&b购买后在大厅直接自动发放到账，无需手动领取");
-        if("MYSTERY_BOX".equals(item.type()))lore.add("&7由大厅随机生成，可能重复，重复时按品质返还神秘之尘");
-        if(!item.requiredRank().equals("default"))lore.add("需要： "+RankGate.label(item.requiredRank()));
-        g.put(21,Material.LIME_CONCRETE,"确认 · "+label,()->async(p,db.buy(item,()->version==config),s->{
-            p.sendMessage(text("&e"+s));
-            refresh(p,null);
-            if(Set.of("PREFIX","SUFFIX").contains(item.type()))plugin.refreshTitles(p.getUniqueId());
-            if(mailed(item)&&mailbox!=null)mailbox.triggerPoll();
-        }),
-            lore.toArray(String[]::new));
-        g.put(23,Material.RED_CONCRETE,"取消",p::closeInventory);g.show();
+    static List<String> buildProductLore(String playerName, StoreCatalogStore.StoreProduct prod) {
+        var lore = new ArrayList<String>();
+        for (String line : prod.description()) {
+            lore.add(line.startsWith("&") ? line : "&7" + line);
+        }
+        String type = prod.type();
+        if ("PREFIX".equals(type)) {
+            lore.add("&7佩戴预览： " + prod.value() + " &f" + playerName);
+        } else if ("SUFFIX".equals(type)) {
+            lore.add("&7佩戴预览： &f" + playerName + " " + prod.value());
+        } else {
+            String display = switch (type) {
+                case "MYSTERY_DUST" -> prod.value() + " 神秘之尘";
+                case "MYSTERY_GIFT" -> prod.value() + " 个神秘礼物";
+                case "MYSTERY_BOX" -> prod.value() + " 个" + StoreCatalogStore.boxTypeLabel(prod.boxType());
+                case "SURVIVAL_COINS" -> prod.value() + " 生存金币";
+                default -> prod.value();
+            };
+            lore.add("&7发放内容： &e" + display);
+            if (Set.of("MYSTERY_BOX", "MYSTERY_DUST", "MYSTERY_GIFT").contains(type)) {
+                lore.add("&b购买后在大厅直接自动到账");
+            } else if ("SURVIVAL_COINS".equals(type)) {
+                lore.add("&b购买后自动直发到账");
+            }
+        }
+        lore.add("");
+        lore.add("&7价格： &6" + prod.price() + " 点券");
+        lore.add(prod.allowTemporary() ? "&a支持限时点券" : "&7仅限普通点券");
+        if (prod.weeklyGroup() != null && prod.weeklyLimit() > 0) {
+            lore.add("&7每周限购： &e" + prod.weeklyLimit());
+        }
+        if (!"default".equals(prod.requiredRank())) {
+            lore.add("&7需要： " + RankGate.label(prod.requiredRank()));
+        }
+        lore.add("");
+        lore.add("&e点击查看购买详情！");
+        return lore;
+    }
+
+    static List<String> buildConfirmLore(StoreCatalogStore.StoreProduct prod, Purchase item) {
+        var lore = new ArrayList<String>();
+        if (prod != null) {
+            for (String line : prod.description()) {
+                lore.add(line.startsWith("&") ? line : "&7" + line);
+            }
+        }
+        if (Set.of("MYSTERY_BOX", "MYSTERY_DUST", "MYSTERY_GIFT").contains(item.type())) {
+            lore.add("&b购买后在大厅直接自动发放到账，无需手动领取");
+        } else if (Set.of("PREFIX", "SUFFIX").contains(item.type())) {
+            lore.add("&b购买后可在称号库中随时佩戴");
+        }
+        lore.add("");
+        lore.add("&7价格： &6" + item.price() + " 点券");
+        lore.add(item.temp() ? "&a支持限时点券" : "&7仅限普通点券");
+        if (item.weeklyGroup() != null && item.weeklyLimit() > 0) {
+            lore.add("&7周限购： 每周最多 &e" + item.weeklyLimit() + " &7（本次占 " + item.weeklyUnits() + "）");
+        }
+        if (!item.requiredRank().equals("default")) {
+            lore.add("&7需要： " + RankGate.label(item.requiredRank()));
+        }
+        lore.add("");
+        lore.add("&e点击确认购买！");
+        return lore;
+    }
+
+    void confirm(Player p, String label, Purchase item) {
+        confirm(p, label, null, item, -1L);
+    }
+
+    void confirm(Player p, StoreCatalogStore.StoreProduct prod, Purchase item, long snapshotVersion) {
+        confirm(p, prod.name(), prod, item, snapshotVersion);
+    }
+
+    private void confirm(Player p, String label, StoreCatalogStore.StoreProduct prod, Purchase item, long snapshotVersion) {
+        Page g = new Page(p, "确认购买");
+        g.storePage = true;
+        var cfgVersion = config;
+        var lore = buildConfirmLore(prod, item);
+        java.util.function.BooleanSupplier stillValid = snapshotVersion >= 0
+            ? () -> storeSnapshot.version() == snapshotVersion
+            : () -> cfgVersion == config;
+        g.put(21, Material.LIME_CONCRETE, "确认购买 " + label, () -> async(p, db.buy(item, stillValid), s -> {
+            p.sendMessage(text("&e" + s));
+            refresh(p, null);
+            if (Set.of("PREFIX", "SUFFIX").contains(item.type())) plugin.refreshTitles(p.getUniqueId());
+            if (mailed(item) && mailbox != null) mailbox.triggerPoll();
+        }), lore.toArray(String[]::new));
+        g.put(23, Material.RED_CONCRETE, "取消", p::closeInventory);
+        g.show();
     }
     Material icon(String base) {
         Material icon=Material.matchMaterial(config.getString(base+"icon",config.getString(base+"material","NAME_TAG")));
@@ -803,68 +937,92 @@ final class CommunityMenus implements Listener {
         }
         for (int i=0; i<slots.length; i++) {
             if (slots[i]!=0) continue;
-            int slot=shopSlot(i,slots.length);
-            for (int offset=1; used[slot]; offset++)
-                slot=shopSlot((i+offset)%slots.length,slots.length);
-            slots[i]=slot;
-            used[slot]=true;
+            int slot = -1;
+            if (slots.length <= 20) {
+                int candidate = shopSlot(i, slots.length);
+                if (candidate >= 9 && candidate < 45 && !used[candidate]) slot = candidate;
+            }
+            if (slot < 0) {
+                for (int s = 9; s < 45; s++) {
+                    if (!used[s]) { slot = s; break; }
+                }
+            }
+            if (slot >= 9 && slot < 45) {
+                slots[i] = slot;
+                used[slot] = true;
+            }
         }
         return slots;
     }
     void store(Player p,String section,int page){
+        StoreCatalogStore.StoreSnapshot snap=storeSnapshot;
         boolean home=section.isEmpty();
-        String path="sections."+section;
-        Page g=new Page(p,home?"点券商店":config.getString(path+".name","点券商店"));
+        StoreCatalogStore.StoreSection activeSection=home?null:snap.section(section);
+        Page g=new Page(p,home?"点券商店":(activeSection==null?"点券商店":activeSection.name()));
         g.storePage=true;
         g.inv.clear();g.buttons.clear();
         for(int i=0;i<9;i++){
             g.inv.setItem(i,SocialNav.item(i==3||i==5?Material.YELLOW_STAINED_GLASS_PANE:Material.BLACK_STAINED_GLASS_PANE," "));
             g.inv.setItem(45+i,SocialNav.item(Material.BLACK_STAINED_GLASS_PANE," "));
         }
-        String root=home?"sections":path+".products";
-        var ids=keys(root).stream().filter(id->config.getBoolean(root+"."+id+".enabled",true))
-            .filter(id->!home||"membership".equals(config.getString(root+"."+id+".action"))||
-                keys(root+"."+id+".products").stream().anyMatch(k->config.getBoolean(root+"."+id+".products."+k+".enabled",true))).toList();
-        int count=Math.clamp(ids.size()-page*20,0,20);
-        int[] requested=new int[count];
-        for(int i=0;i<count;i++)requested[i]=config.getInt(root+"."+ids.get(page*20+i)+".slot",-1);
-        int[] slots=shopSlots(requested);
-        for(int i=0;i<count;i++){
-            int slot=slots[i];
-            String id=ids.get(page*20+i),base=root+"."+id+".";
-            String label=config.getString(base+"name",id);
-            Material icon=icon(base);
-            if(home){
-                boolean vip="membership".equals(config.getString(base+"action"));
-                g.put(slot,icon,"&6"+label,()->{if(vip)p.performCommand("cct vip");else store(p,id,0);},
-                    config.getString(base+"description",vip?"查看会员权益、开通或续费":"点击浏览专区商品"),"","&e点击进入！");
-            }else{
-                boolean allowTemp=config.getBoolean(base+"allow-temporary");
-                String policy=config.getString(base+"payment-policy",allowTemp?POLICY_ALLOW_TEMPORARY:POLICY_STANDARD);
-                var item=new Purchase(
-                    UUID.randomUUID(),p.getUniqueId(),section+"."+id,config.getInt(base+"price"),
-                    allowTemp,config.getString(base+"type",""),config.getString(base+"value",""),requiredRank(base),
-                    config.getString(base+"box-type",null),policy,
-                    config.getString(base+"weekly-group",null),config.getInt(base+"weekly-limit",0),
-                    config.getInt(base+"weekly-units",1),progression.ruleVersion,null
-                );
-                if(mailed(item)&&!item.value().matches("[1-9][0-9]{0,6}"))continue;
+        int perPage=36;
+        if(home){
+            List<StoreCatalogStore.StoreSection> sections=snap.visibleSections();
+            int count=Math.clamp(sections.size()-page*perPage,0,perPage);
+            int[] requested=new int[count];
+            for(int i=0;i<count;i++)requested[i]=sections.get(page*perPage+i).slot();
+            int[] slots=shopSlots(requested);
+            for(int i=0;i<count;i++){
+                int slot=slots[i];
+                if(slot<9||slot>=45)continue;
+                StoreCatalogStore.StoreSection sec=sections.get(page*perPage+i);
                 var lore=new ArrayList<String>();
-                lore.add(mailed(item)?reward(item).display():item.type().equals("SUFFIX")?"后缀预览： &f"+p.getName()+" "+item.value():"前缀预览： "+item.value()+" "+p.getName());
-                if("MYSTERY_BOX".equals(item.type()))lore.add("&7内含大厅随机装扮，重复时按品质返还神秘之尘");
-                if(Set.of("MYSTERY_BOX","MYSTERY_DUST").contains(item.type()))lore.add("&b购买后在大厅直接自动到账");
+                if(sec.description().isEmpty()){
+                    lore.add(sec.isMembership()?"&7查看会员权益、开通或续费":"&7点击浏览专区商品");
+                }else{
+                    for(String line:sec.description())lore.add(line.startsWith("&")?line:"&7"+line);
+                }
                 lore.add("");
-                lore.add("价格： &6"+item.price()+" 点券");
-                lore.add(item.temp()?"&a支持限时点券":"仅限普通点券");
-                if(item.weeklyGroup()!=null&&item.weeklyLimit()>0)lore.add("每周限购： &e"+item.weeklyLimit());
-                if(!item.requiredRank().equals("default"))lore.add("需要： "+RankGate.label(item.requiredRank()));
-                lore.add("");lore.add("&e点击查看购买详情！");
-                g.put(slot,icon,label,()->confirm(p,label,item),lore.toArray(String[]::new));
+                lore.add("&e点击进入！");
+                g.inv.setItem(slot,StoreIconHelper.createIconItem(sec.icon(),"&6"+sec.name(),lore));
+                g.buttons.put(slot,()->{if(sec.isMembership())p.performCommand("cct vip");else store(p,sec.id(),0);});
             }
+            if(count==0)g.put(22,Material.MAP,"暂无上架商品",p::closeInventory);
+            if(page>0)g.put(45,Material.ARROW,"上一页",()->store(p,section,page-1));
+            if(sections.size()>(page+1)*perPage)g.put(53,Material.ARROW,"下一页",()->store(p,section,page+1));
+        }else{
+            List<StoreCatalogStore.StoreProduct> prods=activeSection==null?List.of():snap.productsOf(section,false);
+            int count=Math.clamp(prods.size()-page*perPage,0,perPage);
+            int[] requested=new int[count];
+            for(int i=0;i<count;i++)requested[i]=prods.get(page*perPage+i).slot();
+            int[] slots=shopSlots(requested);
+            long snapVersion=snap.version();
+            for(int i=0;i<count;i++){
+                int slot=slots[i];
+                if(slot<9||slot>=45)continue;
+                StoreCatalogStore.StoreProduct prod=prods.get(page*perPage+i);
+                if(!prod.validForSale())continue;
+                var item=new Purchase(
+                    UUID.randomUUID(),p.getUniqueId(),prod.sku(),prod.price(),
+                    prod.allowTemporary(),prod.type(),prod.value(),prod.requiredRank(),
+                    prod.boxType(),prod.paymentPolicy(),
+                    prod.weeklyGroup(),prod.weeklyLimit(),
+                    prod.weeklyUnits(),progression.ruleVersion,null
+                );
+                var lore=buildProductLore(p.getName(),prod);
+                g.inv.setItem(slot,StoreIconHelper.createIconItem(prod.icon(),prod.name(),lore));
+                g.buttons.put(slot,()->confirm(p,prod,item,snapVersion));
+            }
+            if(count==0)g.put(22,Material.MAP,"暂无上架商品",p::closeInventory);
+            if(page>0)g.put(45,Material.ARROW,"上一页",()->store(p,section,page-1));
+            if(prods.size()>(page+1)*perPage)g.put(53,Material.ARROW,"下一页",()->store(p,section,page+1));
         }
-        if(count==0)g.put(22,Material.MAP,"暂无上架商品",p::closeInventory);
-        if(page>0)g.put(45,Material.ARROW,"上一页",()->store(p,section,page-1));
-        if(ids.size()>(page+1)*20)g.put(53,Material.ARROW,"下一页",()->store(p,section,page+1));
+        if(p.hasPermission("cctsystem.admin")){
+            g.put(46,Material.WRITABLE_BOOK,"&6商店管理",()->{
+                if(home)storeEditor.openHome(p);
+                else storeEditor.openSectionProducts(p,section,0);
+            },"管理商店专区与商品","","&e点击打开！");
+        }
         g.cmd(49,Material.ARROW,home?"返回个人档案":"返回商店",home?"me":"store");
         g.put(52,Material.BARRIER,"&c关闭",p::closeInventory);
         balance(g,"…","…","");
@@ -892,7 +1050,6 @@ final class CommunityMenus implements Listener {
             Material icon=switch(title){
                 case "隐私设置"->row[1].equals("已开启")?Material.LIME_DYE:Material.GRAY_DYE;
                 case "公开公会"->Material.SHIELD;
-                case "公会任务"->Material.WRITABLE_BOOK;
                 case "限时点券"->Material.CLOCK;
                 default->Material.PAPER;
             };
@@ -1240,25 +1397,60 @@ final class CommunityMenus implements Listener {
         g.cmd(49,Material.ARROW,"返回成员列表",kind);g.show();
     }
     void tasks(Player p,String[] team){
+        loadTasks(p,team,null,0);
+    }
+    private void loadTasks(Player p,String[] team,String selected,int page){
+        var source=p.getOpenInventory().getTopInventory();
         async(p,db.tx(c->{
-            List<String[]> result=new ArrayList<>();
+            List<GuildTaskCard> cards=new ArrayList<>();
             if(progression.guildEnabled&&!progression.legacyGuildTasksEnabled){
-                for(var snap:GuildProgressionService.currentBoard(c,progression,team[0],java.time.Instant.now())){
-                    String tag=snap.periodType().equals("DAY")?"[每日] ":"[每周] ";
-                    String state=snap.frozen()?"&c已冻结":(snap.stagePaid()>0&&(snap.periodType().equals("WEEK")||snap.stagePaid()>=2||snap.templateKey().equals(GuildProgressionService.DAILY_COMMISSION))?"&a已完成":"&e进行中");
-                    result.add(new String[]{
-                        tag+snap.displayName(),
-                        "进度： &b"+snap.progress()+" &7/ &b"+snap.goal()+" · "+state+" &7· 奖励 "+snap.rewardCoins()+" 公会币 / "+snap.rewardXp()+" 经验",
-                        "guild"
-                    });
-                }
-                return result;
-            }
-            for(var pair:network.tasks.entrySet()){
+                for(var snap:GuildProgressionService.currentBoard(c,progression,team[0],java.time.Instant.now()))
+                    cards.add(GuildTaskCard.current(snap));
+            }else for(var pair:network.tasks.entrySet()){
                 String progress=one(c,"SELECT progress FROM cct_guild_tasks WHERE gid=? AND task=? AND day_key=?",team[0],pair.getKey(),CommunityNetwork.day());
-                result.add(new String[]{pair.getKey().equals("checkin")?"成员签到":"生存钓鱼",Objects.requireNonNullElse(progress,"0")+" / "+pair.getValue().goal()+" · 奖励 "+pair.getValue().coins()+" 公会币  "+pair.getValue().xp()+" 经验","guild"});
-            }return result;
-        }),items->list(p,"公会任务",items,0));
+                var task=pair.getValue();
+                int count=Integer.parseInt(Objects.requireNonNullElse(progress,"0"));
+                boolean checkin=pair.getKey().equals("checkin");
+                cards.add(new GuildTaskCard(pair.getKey(),checkin?"成员签到":"生存钓鱼",
+                    count>=task.goal()?"&a已完成":"&e进行中",count+" &7/ &b"+task.goal(),
+                    GuildTaskCard.rewards(task.coins(),task.xp()),
+                    new String[]{checkin?"公会成员每日签到":"公会成员在生存服钓鱼"},new String[0]));
+            }
+            return cards;
+        }),cards->{
+            if(p.getOpenInventory().getTopInventory()!=source)return;
+            if(selected!=null)for(var card:cards)if(selected.equals(card.id())){
+                taskDetail(p,team,card,page);
+                return;
+            }
+            taskList(p,team,cards,Math.min(page,Math.max(0,(cards.size()-1)/27)));
+        });
+    }
+    private void taskList(Player p,String[] team,List<GuildTaskCard> cards,int page){
+        Page g=social(p,"公会任务",3);
+        for(int i=page*27;i<Math.min(cards.size(),page*27+27);i++){
+            var card=cards.get(i);
+            g.put(18+i%27,Material.WRITABLE_BOOK,card.title(),()->loadTasks(p,team,card.id(),page),
+                "进度： &b"+card.progress()+" &7· "+card.state(),"奖励： "+card.reward(),"","&e点击查看详情");
+        }
+        if(cards.isEmpty())g.put(31,Material.MAP,"暂无任务",()->tasks(p,team));
+        pages(g,page,cards.size(),27,n->taskList(p,team,cards,n));
+        g.cmd(49,Material.ARROW,"返回公会","guild");
+        g.show();
+    }
+    private void taskDetail(Player p,String[] team,GuildTaskCard card,int page){
+        Page g=social(p,"任务详情",3);
+        Runnable refresh=()->loadTasks(p,team,card.id(),page);
+        g.put(20,Material.WRITABLE_BOOK,card.title(),refresh,card.rules());
+        g.put(22,Material.EXPERIENCE_BOTTLE,"公会进度",refresh,
+            "进度： &b"+card.progress(),"状态： "+card.state(),"","&e点击刷新");
+        List<String> rewards=new ArrayList<>();
+        rewards.add("合计： "+card.reward());
+        rewards.addAll(java.util.List.of(card.payout()));
+        rewards.add("&7达标后自动发放至公会");
+        g.put(24,Material.CHEST,"任务奖励",refresh,rewards.toArray(String[]::new));
+        g.put(49,Material.ARROW,"返回任务列表",()->loadTasks(p,team,null,page));
+        g.show();
     }
     void permissions(Player p,String[] team){
         Page g=social(p,"管理员权限",3);int i=19;

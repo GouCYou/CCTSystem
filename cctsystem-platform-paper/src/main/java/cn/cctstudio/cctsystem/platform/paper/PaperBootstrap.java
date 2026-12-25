@@ -246,6 +246,8 @@ public final class PaperBootstrap extends JavaPlugin {
                 config.serverId()
             );
             getServer().getPluginManager().registerEvents(vanish, this);
+            getServer().getPluginManager().registerEvents(new PaperAdvancements(
+                "survival".equalsIgnoreCase(config.serverId()), nicknames, vanish), this);
             if (config.roles().contains(NodeRole.GAMEPLAY)) {
                 saveResourceIfMissing("teleport.yml");
                 try {

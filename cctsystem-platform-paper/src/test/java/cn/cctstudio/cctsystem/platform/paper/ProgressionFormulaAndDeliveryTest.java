@@ -165,6 +165,62 @@ class ProgressionFormulaAndDeliveryTest {
         assertEquals(PlayerMailbox.Status.REVIEW,
             bridgeF.deliver(player, new PlayerMailbox.Reward(PlayerMailbox.RewardType.MYSTERY_BOX, 1, null, "NORMAL_MYSTERY_BOX_5"))
                 .toCompletableFuture().join());
+
+        // 场景 G: 神秘礼物正常到账 -> DELIVERED
+        var giftOkOps = new MockGadgetsOps(true, true);
+        var bridgeG = new GadgetsMenuBridge(null, immediateTasks, giftOkOps);
+        bridgeG.verifyMaxAttempts = 2;
+        assertEquals(PlayerMailbox.Status.DELIVERED,
+            bridgeG.deliver(player, new PlayerMailbox.Reward(PlayerMailbox.RewardType.MYSTERY_GIFT, 3, null))
+                .toCompletableFuture().join());
+        assertEquals(3, giftOkOps.gifts);
+
+        // 场景 H: 神秘礼物发放后玩家掉线 -> REVIEW（绝不退回 PENDING 自动重发）
+        var giftDropOps = new MockGadgetsOps(true, true);
+        giftDropOps.dropAfterMutation = true;
+        var bridgeH = new GadgetsMenuBridge(null, immediateTasks, giftDropOps);
+        bridgeH.verifyMaxAttempts = 2;
+        assertEquals(PlayerMailbox.Status.REVIEW,
+            bridgeH.deliver(player, new PlayerMailbox.Reward(PlayerMailbox.RewardType.MYSTERY_GIFT, 1, null))
+                .toCompletableFuture().join());
+
+        // 场景 I: 神秘礼物部分到账 -> REVIEW
+        var giftShortOps = new MockGadgetsOps(true, true);
+        giftShortOps.deliverShortBy = 1;
+        var bridgeI = new GadgetsMenuBridge(null, immediateTasks, giftShortOps);
+        bridgeI.verifyMaxAttempts = 2;
+        assertEquals(PlayerMailbox.Status.REVIEW,
+            bridgeI.deliver(player, new PlayerMailbox.Reward(PlayerMailbox.RewardType.MYSTERY_GIFT, 3, null))
+                .toCompletableFuture().join());
+
+        // 场景 J: 玩家未就绪 -> PENDING
+        assertEquals(PlayerMailbox.Status.PENDING,
+            bridgeA.deliver(player, new PlayerMailbox.Reward(PlayerMailbox.RewardType.MYSTERY_GIFT, 1, null))
+                .toCompletableFuture().join());
+        assertEquals("3 个神秘礼物", new PlayerMailbox.Reward(PlayerMailbox.RewardType.MYSTERY_GIFT, 3, null).display());
+
+        // 场景 K: 赠送神秘礼物（扣减 1 份 + 统计 +1；不足时返回 INSUFFICIENT；退还 1 份；接收者到账 5 个 GIFTED_MYSTERY_BOX_*）
+        var sendOps = new MockGadgetsOps(true, true);
+        sendOps.gifts = 1;
+        var bridgeSend = new GadgetsMenuBridge(null, immediateTasks, sendOps);
+        bridgeSend.verifyMaxAttempts = 2;
+        assertEquals(GadgetsMenuBridge.ConsumeResult.OK, bridgeSend.consumeGiftPack(player).toCompletableFuture().join());
+        assertEquals(0, sendOps.gifts);
+        assertEquals(1, sendOps.giftSent);
+        assertEquals(GadgetsMenuBridge.ConsumeResult.INSUFFICIENT, bridgeSend.consumeGiftPack(player).toCompletableFuture().join());
+        assertTrue(bridgeSend.refundGiftPack(player).toCompletableFuture().join());
+        assertEquals(1, sendOps.gifts);
+
+        var recvOps = new MockGadgetsOps(true, true);
+        var bridgeRecv = new GadgetsMenuBridge(null, immediateTasks, recvOps);
+        bridgeRecv.verifyMaxAttempts = 2;
+        assertEquals(PlayerMailbox.Status.DELIVERED,
+            bridgeRecv.deliver(player, new PlayerMailbox.Reward(PlayerMailbox.RewardType.GIFTED_BOX_PACK, 1, null, "GouC"))
+                .toCompletableFuture().join());
+        assertEquals(5, recvOps.boxes.size());
+        assertEquals(1, recvOps.giftReceived);
+        assertTrue(recvOps.boxes.stream().allMatch(b -> b.type().startsWith("GIFTED_MYSTERY_BOX_")));
+        assertEquals("5 个赠礼神秘箱", new PlayerMailbox.Reward(PlayerMailbox.RewardType.GIFTED_BOX_PACK, 1, null, "GouC").display());
     }
 
     @Test
@@ -195,6 +251,16 @@ class ProgressionFormulaAndDeliveryTest {
         assertEquals("&4[服主]", RankGate.label("owner"));
     }
 
+    @Test
+    void retryableLockFailureClassification() {
+        assertTrue(CommunityDb.isRetryableLockFailure(new java.sql.SQLException("Deadlock", "40001", 1213)));
+        assertTrue(CommunityDb.isRetryableLockFailure(new java.sql.SQLException("Lock wait timeout", "HY000", 1205)));
+        assertTrue(CommunityDb.isRetryableLockFailure(new java.util.concurrent.CompletionException(
+            new java.sql.SQLException("Serialization failure", "40001", 0))));
+        assertFalse(CommunityDb.isRetryableLockFailure(new java.sql.SQLException("Duplicate entry", "23000", 1062)));
+        assertFalse(CommunityDb.isRetryableLockFailure(new IllegalStateException("other")));
+    }
+
     private static final class ImmediateTaskExecutor implements PlatformTaskExecutor {
         @Override
         public <T> CompletableFuture<T> callMain(Callable<T> task) {
@@ -212,6 +278,9 @@ class ProgressionFormulaAndDeliveryTest {
         int deliverShortBy;
         int lootCountPerBox = 7;
         int dust = 0;
+        int gifts = 0;
+        int giftSent = 0;
+        int giftReceived = 0;
         boolean lastRequirePerm = true;
         final AtomicInteger seq = new AtomicInteger();
         final List<GadgetsMenuBridge.BoxSnapshot> boxes = new ArrayList<>();
@@ -227,6 +296,25 @@ class ProgressionFormulaAndDeliveryTest {
         @Override public boolean addMysteryDust(UUID playerUuid, int amount) {
             dust += amount;
             if (dropAfterMutation) playerReady = false;
+            return true;
+        }
+        @Override public Integer getGiftPacks(UUID playerUuid) { return gifts; }
+        @Override public boolean addGiftPacks(UUID playerUuid, int amount) {
+            gifts += Math.max(0, amount - deliverShortBy);
+            if (dropAfterMutation) playerReady = false;
+            return true;
+        }
+        @Override public boolean removeGiftPacks(UUID playerUuid, int amount) {
+            if (gifts < amount) return false;
+            gifts -= amount;
+            return true;
+        }
+        @Override public boolean addGiftSent(UUID playerUuid, int amount) {
+            giftSent += amount;
+            return true;
+        }
+        @Override public boolean addGiftReceived(UUID playerUuid, int amount) {
+            giftReceived += amount;
             return true;
         }
         @Override public List<GadgetsMenuBridge.BoxSnapshot> getMysteryBoxes(UUID playerUuid) {

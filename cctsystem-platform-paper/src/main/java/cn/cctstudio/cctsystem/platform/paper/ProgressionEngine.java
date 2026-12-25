@@ -419,6 +419,7 @@ final class ProgressionEngine {
     }
 
     static void ensureLevelRow(Connection c, String uid) throws SQLException {
+        if (one(c, "SELECT 1 FROM cct_levels WHERE uid=? LIMIT 1", uid) != null) return;
         update(c, "INSERT IGNORE INTO cct_levels(uid, lvl, xp, goal, total_xp) VALUES(?, 1, 0, ?, 0)",
             uid, ProgressionFormula.BASE_STEP_XP);
     }

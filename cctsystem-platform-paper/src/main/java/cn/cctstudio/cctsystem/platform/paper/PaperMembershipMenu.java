@@ -262,9 +262,7 @@ final class PaperMembershipMenu implements Listener {
             }
             if (!view.available()) {
                 boolean loading = view.unavailableCode() == null;
-                player.sendMessage(loading
-                    ? messages.notice("menus.membership.data-loading")
-                    : messages.notice(errorPath(view.unavailableCode())));
+                purchaseNotice(player, loading ? "menus.membership.data-loading" : errorPath(view.unavailableCode()));
                 return;
             }
             MembershipEntitlement active = memberships.summary == null
@@ -657,8 +655,7 @@ final class PaperMembershipMenu implements Listener {
                 if (failure != null) {
                     logFailure("Unable to prepare membership quote", failure);
                     if (player.getOpenInventory().getTopInventory() == holder.inventory) {
-                        player.sendMessage(messages.notice(errorPath(failure)));
-                        openMemberships(player);
+                        if (!purchaseNotice(player, errorPath(failure))) openMemberships(player);
                     }
                     return;
                 }
@@ -735,7 +732,7 @@ final class PaperMembershipMenu implements Listener {
             if (!ready(player)) return;
             if (failure != null) {
                 logFailure("Membership purchase failed", failure);
-                player.sendMessage(messages.notice(errorPath(failure)));
+                purchaseNotice(player, errorPath(failure));
                 return;
             }
             showPurchaseResult(player, order);
@@ -756,7 +753,7 @@ final class PaperMembershipMenu implements Listener {
             || order.status() == MembershipOrderStatus.COMPENSATION_PENDING) {
             player.sendMessage(messages.notice("menus.confirmation.review-required"));
         } else {
-            player.sendMessage(messages.notice(errorPath(order.errorCode())));
+            purchaseNotice(player, errorPath(order.errorCode()));
         }
     }
 
@@ -882,6 +879,15 @@ final class PaperMembershipMenu implements Listener {
             current = current.getCause();
         }
         return current;
+    }
+
+    private boolean purchaseNotice(Player player, String path) {
+        if ("menus.errors.binding-required".equals(path)) {
+            PurchaseBindingDialog.open(plugin, player);
+            return true;
+        }
+        player.sendMessage(messages.notice(path));
+        return false;
     }
 
     private static String errorPath(Throwable failure) {
@@ -1128,7 +1134,7 @@ final class PaperMembershipMenu implements Listener {
                 } else {
                     String error = bridgeUnavailable ? "discount-code.service-unavailable" : errorPath(failure);
                     if (!error.equals("discount-code.invalid")) logFailure("Unable to apply membership discount", failure);
-                    player.sendMessage(messages.notice(error));
+                    if (purchaseNotice(player, error)) return;
                 }
                 renderMembership(player, holder);
             }));

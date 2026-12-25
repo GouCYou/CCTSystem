@@ -1,20 +1,27 @@
-# required-rank 为最低有效会员等级，default 不限，也可以填 vip、vip_plus、mvp、mvp_plus。称号购买和佩戴共用要求。
-# 专区和商品均可用 icon 指定物品材质，也兼容 material，未设置或无效时显示 NAME_TAG。
-# 专区和商品的 slot 从 0 开始，每页可用 9 到 44。省略、越界或重复时自动居中安排空位。
+# 首次启动时若 MySQL 商店目录为空，系统会自动导入本文件中的 sections 专区与商品；
+# 导入完成后，全服 6 个实例与官网统一以 MySQL 为准，管理员可在游戏内使用 /cctadmin store 可视化管理。
+# 本文件底部的 guild、survival-flight、qq-checkin 仍由配置文件维护。
 sections:
   membership:
     name: 会员专区
-    description: 查看会员权益、开通或续费
+    description:
+      - 查看会员权益、开通或续费
+      - 解锁全服专属称号、特权与福利
     icon: NETHER_STAR
     action: membership
   titles:
     name: 称号专区
-    description: 购买个性前缀与后缀称号
+    description:
+      - 选购个性前缀与后缀称号
+      - 购买后可在称号库中随时切换佩戴
     icon: NAME_TAG
     products:
       star:
         enabled: false
         name: 星海旅人
+        description:
+          - 淡雅清新的专属星海后缀称号
+          - 佩戴后在聊天与玩家列表中醒目展示
         icon: END_CRYSTAL
         price: 50
         required-rank: default
@@ -25,6 +32,9 @@ sections:
         enabled: false
         slot: 22
         name: 筑梦师
+        description:
+          - 专属金色筑梦师前缀称号
+          - 佩戴后在聊天与玩家列表中醒目展示
         icon: BRICKS
         price: 50
         required-rank: default
@@ -33,13 +43,18 @@ sections:
         value: '&6[筑梦师]'
   cosmetics:
     name: 装扮专区
-    description: 购买神秘之尘与五星神秘箱
+    description:
+      - 选购大厅神秘之尘、五星神秘箱与神秘礼物
+      - 购买后在大厅自动直发到账，无需手动领取
     icon: ENDER_CHEST
     products:
       dust_1:
         enabled: true
         slot: 20
         name: 神秘之尘 ×50
+        description:
+          - 用于在大厅神秘宝库中合成限定神秘箱
+          - 也可直接解锁心仪的大厅装扮道具
         icon: GLOWSTONE_DUST
         price: 30
         required-rank: default
@@ -51,6 +66,9 @@ sections:
         enabled: true
         slot: 21
         name: 神秘之尘 ×100
+        description:
+          - 用于在大厅神秘宝库中合成限定神秘箱
+          - 也可直接解锁心仪的大厅装扮道具
         icon: GLOWSTONE_DUST
         price: 55
         required-rank: default
@@ -62,6 +80,9 @@ sections:
         enabled: true
         slot: 22
         name: 神秘之尘 ×200
+        description:
+          - 用于在大厅神秘宝库中合成限定神秘箱
+          - 也可直接解锁心仪的大厅装扮道具
         icon: GLOWSTONE_DUST
         price: 100
         required-rank: default
@@ -73,6 +94,9 @@ sections:
         enabled: true
         slot: 23
         name: 神秘之尘 ×500
+        description:
+          - 用于在大厅神秘宝库中合成限定神秘箱
+          - 也可直接解锁心仪的大厅装扮道具
         icon: GLOWSTONE_DUST
         price: 230
         required-rank: default
@@ -84,6 +108,9 @@ sections:
         enabled: true
         slot: 24
         name: 神秘之尘 ×1000
+        description:
+          - 用于在大厅神秘宝库中合成限定神秘箱
+          - 也可直接解锁心仪的大厅装扮道具
         icon: GLOWSTONE_DUST
         price: 420
         required-rank: default
@@ -95,6 +122,9 @@ sections:
         enabled: true
         slot: 29
         name: 五星神秘箱 ×1
+        description:
+          - 在大厅神秘宝库开启，必出高品质随机装扮
+          - 抽到重复装扮时将按品质自动返还神秘之尘
         icon: ENDER_CHEST
         price: 30
         required-rank: default
@@ -107,6 +137,9 @@ sections:
         enabled: true
         slot: 30
         name: 五星神秘箱 ×3
+        description:
+          - 在大厅神秘宝库开启，必出高品质随机装扮
+          - 抽到重复装扮时将按品质自动返还神秘之尘
         icon: ENDER_CHEST
         price: 85
         required-rank: default
@@ -119,6 +152,9 @@ sections:
         enabled: true
         slot: 31
         name: 五星神秘箱 ×5
+        description:
+          - 在大厅神秘宝库开启，必出高品质随机装扮
+          - 抽到重复装扮时将按品质自动返还神秘之尘
         icon: ENDER_CHEST
         price: 135
         required-rank: default
@@ -131,6 +167,9 @@ sections:
         enabled: true
         slot: 32
         name: 五星神秘箱 ×10
+        description:
+          - 在大厅神秘宝库开启，必出高品质随机装扮
+          - 抽到重复装扮时将按品质自动返还神秘之尘
         icon: ENDER_CHEST
         price: 250
         required-rank: default
@@ -143,6 +182,9 @@ sections:
         enabled: true
         slot: 33
         name: 五星神秘箱 ×20
+        description:
+          - 在大厅神秘宝库开启，必出高品质随机装扮
+          - 抽到重复装扮时将按品质自动返还神秘之尘
         icon: ENDER_CHEST
         price: 460
         required-rank: default
@@ -150,6 +192,76 @@ sections:
         payment-policy: ALLOW_TEMPORARY
         box-type: NORMAL_MYSTERY_BOX_5
         type: MYSTERY_BOX
+        value: '20'
+      gift_1:
+        enabled: true
+        slot: 38
+        name: 神秘礼物 ×1
+        description:
+          - 可在大厅神秘宝库的礼物仓库中赠送给好友
+          - 每份送出后对方将获得 5 个随机 1~5 星赠礼神秘箱
+        icon: head:d2ac1c51807e261c12c4f2adbad36b8b2c497c277f7223ec244cb4608c59c
+        price: 80
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_GIFT
+        value: '1'
+      gift_2:
+        enabled: true
+        slot: 39
+        name: 神秘礼物 ×3
+        description:
+          - 可在大厅神秘宝库的礼物仓库中赠送给好友
+          - 每份送出后对方将获得 5 个随机 1~5 星赠礼神秘箱
+        icon: head:d2ac1c51807e261c12c4f2adbad36b8b2c497c277f7223ec244cb4608c59c
+        price: 225
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_GIFT
+        value: '3'
+      gift_3:
+        enabled: true
+        slot: 40
+        name: 神秘礼物 ×5
+        description:
+          - 可在大厅神秘宝库的礼物仓库中赠送给好友
+          - 每份送出后对方将获得 5 个随机 1~5 星赠礼神秘箱
+        icon: head:d2ac1c51807e261c12c4f2adbad36b8b2c497c277f7223ec244cb4608c59c
+        price: 360
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_GIFT
+        value: '5'
+      gift_4:
+        enabled: true
+        slot: 41
+        name: 神秘礼物 ×10
+        description:
+          - 可在大厅神秘宝库的礼物仓库中赠送给好友
+          - 每份送出后对方将获得 5 个随机 1~5 星赠礼神秘箱
+        icon: head:d2ac1c51807e261c12c4f2adbad36b8b2c497c277f7223ec244cb4608c59c
+        price: 680
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_GIFT
+        value: '10'
+      gift_5:
+        enabled: true
+        slot: 42
+        name: 神秘礼物 ×20
+        description:
+          - 可在大厅神秘宝库的礼物仓库中赠送给好友
+          - 每份送出后对方将获得 5 个随机 1~5 星赠礼神秘箱
+        icon: head:d2ac1c51807e261c12c4f2adbad36b8b2c497c277f7223ec244cb4608c59c
+        price: 1280
+        required-rank: default
+        allow-temporary: true
+        payment-policy: ALLOW_TEMPORARY
+        type: MYSTERY_GIFT
         value: '20'
 guild:
   price: 100

@@ -40,7 +40,12 @@ public final class PlayerMailbox {
         this.database = database;
     }
 
-    public enum RewardType { MYSTERY_BOX, MYSTERY_DUST, POINTS, SURVIVAL_COINS, MEMBERSHIP }
+    public static final String SENDER_LAG = "服务器";
+    public static final String TITLE_LAG = "网络波动补偿";
+    public static final String SENDER_STORE = "点券商店";
+    public static final String SENDER_GIFT = "神秘礼物";
+
+    public enum RewardType { MYSTERY_BOX, MYSTERY_DUST, MYSTERY_GIFT, GIFTED_BOX_PACK, POINTS, SURVIVAL_COINS, MEMBERSHIP }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Reward(RewardType type, int amount, String tier, String meta) {
@@ -65,6 +70,8 @@ public final class PlayerMailbox {
             return switch (type) {
                 case MYSTERY_BOX -> boxDisplay(meta, amount);
                 case MYSTERY_DUST -> amount + " 神秘之尘";
+                case MYSTERY_GIFT -> amount + " 个神秘礼物";
+                case GIFTED_BOX_PACK -> (amount * 5) + " 个赠礼神秘箱";
                 case POINTS -> amount + " 点券";
                 case SURVIVAL_COINS -> amount + " 生存金币";
                 case MEMBERSHIP -> tier.toUpperCase(Locale.ROOT).replace("_PLUS", "+") + " " + amount + " 天";
@@ -351,12 +358,13 @@ public final class PlayerMailbox {
 
     public List<Attachment> pending(Set<RewardType> types, Collection<UUID> onlineGadgets) throws SQLException {
         var standalone = types.stream().filter(type ->
-            type != RewardType.MYSTERY_BOX && type != RewardType.MYSTERY_DUST).toList();
+            type != RewardType.MYSTERY_BOX && type != RewardType.MYSTERY_DUST
+                && type != RewardType.MYSTERY_GIFT && type != RewardType.GIFTED_BOX_PACK).toList();
         if (standalone.isEmpty() && onlineGadgets.isEmpty()) return List.of();
         List<String> conditions = new ArrayList<>();
         if (!standalone.isEmpty()) conditions.add("a.reward_type IN (" + slots(standalone.size()) + ")");
         if (!onlineGadgets.isEmpty()) conditions.add("""
-            (a.reward_type IN ('MYSTERY_BOX','MYSTERY_DUST') AND m.player_uuid IN (%s))
+            (a.reward_type IN ('MYSTERY_BOX','MYSTERY_DUST','MYSTERY_GIFT','GIFTED_BOX_PACK') AND m.player_uuid IN (%s))
             """.formatted(slots(onlineGadgets.size())));
         try (var connection = database.connection(); var query = connection.prepareStatement("""
                 SELECT a.*, m.player_uuid FROM cct_mail_attachments a
@@ -461,10 +469,10 @@ public final class PlayerMailbox {
                     }
                 }
             }
-            Draft draft = new Draft("网络波动补偿", "你在游戏入口波动期间受到影响.", null, rules.rewards());
+            Draft draft = new Draft(TITLE_LAG, "你在游戏入口波动期间受到影响.", null, rules.rewards());
             for (UUID player : affected) {
                 UUID id = UUID.nameUUIDFromBytes(("cct:lag:" + incident + ":" + player).getBytes(StandardCharsets.UTF_8));
-                insert(connection, id, player, draft, "服务器", true, now);
+                insert(connection, id, player, draft, SENDER_LAG, true, now);
             }
             return null;
         });
@@ -478,14 +486,28 @@ public final class PlayerMailbox {
     }
 
     public List<Mail> notices(Collection<UUID> online) throws SQLException {
+        return fetchNotices(online, "");
+    }
+
+    /** 仅拉取网络波动补偿到账通知，供 Velocity 代理端播报，防止误报商店/赠礼直发。 */
+    public List<Mail> lagNotices(Collection<UUID> online) throws SQLException {
+        return fetchNotices(online, " AND m.sender='服务器' AND m.title='网络波动补偿'");
+    }
+
+    /** 仅拉取非网络波动补偿的直发通知（点券商店、神秘礼物赠送等），供 Paper 子服播报。 */
+    public List<Mail> directNotices(Collection<UUID> online) throws SQLException {
+        return fetchNotices(online, " AND NOT (m.sender='服务器' AND m.title='网络波动补偿')");
+    }
+
+    private List<Mail> fetchNotices(Collection<UUID> online, String extraFilter) throws SQLException {
         if (online.isEmpty()) return List.of();
         return transaction(connection -> {
             try (var query = connection.prepareStatement("""
                     SELECT m.*, 0 AS pending, 0 AS review FROM cct_player_mail m
-                    WHERE automatic=TRUE AND notified=FALSE AND player_uuid IN (%s)
+                    WHERE automatic=TRUE AND notified=FALSE AND player_uuid IN (%s)%s
                     AND NOT EXISTS(SELECT 1 FROM cct_mail_attachments a WHERE a.mail_id=m.mail_id AND a.status<>'DELIVERED')
                     ORDER BY created_at LIMIT 50 FOR UPDATE
-                    """.formatted(slots(online.size())))) {
+                    """.formatted(slots(online.size()), extraFilter))) {
                 int index = 1;
                 for (UUID player : online) query.setBytes(index++, bytes(player));
                 List<Mail> result = new ArrayList<>();
@@ -521,8 +543,18 @@ public final class PlayerMailbox {
         throws SQLException {
         if (connection.getAutoCommit()) throw new SQLException("Expected store transaction");
         // 商店商品免邮件直发：automatic=TRUE 自动标记已领取进入直发队列，不占用玩家 /mail 收件箱
-        insert(connection, id, player, new Draft(title, body, null, List.of(reward)), "点券商店", true,
+        insert(connection, id, player, new Draft(title, body, null, List.of(reward)), SENDER_STORE, true,
             System.currentTimeMillis(), id.toString());
+    }
+
+    public static void deliverGiftedPack(Connection connection, UUID id, UUID targetPlayer, String senderName)
+        throws SQLException {
+        if (connection.getAutoCommit()) throw new SQLException("Expected gift transaction");
+        String safeSender = (senderName == null || senderName.isBlank()) ? "好友" : senderName.strip();
+        String body = "来自 " + safeSender + " 赠送的 5 个赠礼神秘箱已直接发放到你的神秘宝库！";
+        insert(connection, id, targetPlayer,
+            new Draft("收到神秘礼物", body, null, List.of(new Reward(RewardType.GIFTED_BOX_PACK, 1, null, safeSender))),
+            SENDER_GIFT, true, System.currentTimeMillis(), null);
     }
 
     public static void sendInTransaction(Connection connection, UUID id, UUID player, Draft draft, String sender, boolean auto)

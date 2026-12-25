@@ -61,7 +61,7 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
     CommunityMenus community;
     Runnable storeReload=()->{};
     private static final List<String> ROOT_SUBCOMMANDS = List.of(
-        "help", "reload", "member", "discount", "discountcode", "redeem", "mail", "prefix", "suffix", "wallet", "exchange", "progression"
+        "help", "store", "reload", "member", "discount", "discountcode", "redeem", "mail", "prefix", "suffix", "wallet", "exchange", "progression"
     );
     private static final List<String> MEMBER_ACTIONS = List.of(
         "info", "grant", "extend", "reclaim", "remove", "pause", "resume", "expiry"
@@ -149,6 +149,23 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!sender.hasPermission("cctsystem.admin")) {
             sender.sendMessage(messages.chat("commands.no-permission"));
+            return true;
+        }
+        if (args.length > 0 && args[0].equalsIgnoreCase("store")) {
+            if (community == null) {
+                sender.sendMessage(CommunityMenus.text("&c当前实例未启用点券商店模块。"));
+                return true;
+            }
+            if (args.length == 2 && args[1].equalsIgnoreCase("reload")) {
+                community.reloadStore();
+                sender.sendMessage(CommunityMenus.text("&a已重新加载点券商店配置。"));
+                return true;
+            }
+            if (!(sender instanceof org.bukkit.entity.Player player)) {
+                sender.sendMessage(messages.chat("commands.only-player"));
+                return true;
+            }
+            community.storeEditor.openHome(player);
             return true;
         }
         if(args.length>0&&args[0].equalsIgnoreCase("wallet")){
@@ -699,6 +716,7 @@ final class PaperPromotionAdminCommand implements CommandExecutor, TabCompleter 
         }
         String root = args[0].toLowerCase(Locale.ROOT);
         return switch (root) {
+            case "store" -> args.length == 2 ? filterPrefix(List.of("reload"), current) : List.of();
             case "wallet" -> completeWallet(args, current);
             case "exchange" -> completeExchange(args, current);
             case "progression" -> completeProgression(args, current);

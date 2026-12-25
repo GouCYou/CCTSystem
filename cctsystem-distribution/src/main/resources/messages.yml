@@ -16,6 +16,7 @@ commands:
     - "&e/cct me &7- 打开个人中心"
     - "&e/cct vip &7- 打开会员中心"
     - "&e/cct store &7- 打开点券商店"
+    - "&e/cct gift [玩家] &7- 赠送神秘礼物给好友或全服玩家"
     - "&e/cct wallet &7- 查看限时点券"
     - "&e/cct profile <玩家> &7- 查看同服玩家资料"
     - "&e/cct friends &7- 打开好友系统（/f help 查看好友指令）"
@@ -61,6 +62,7 @@ commands:
     - "&e/cctadmin wallet give <玩家|@online|@all> <数量> <有效期> [确认] &7- 发放限时点券"
     - "&e/cctadmin exchange reset <玩家|all|@all> &7- 重置本周点券兑换额度"
     - "&e/cctadmin progression <status|import|rollback|freeze-slot|switch-slot|grant-activity> &7- 成长与公会周项目管理"
+    - "&e/cctadmin store [reload] &7- 打开点券商店管理界面或刷新商品配置"
     - "&e/cctadmin reload [store] &7- 重载消息、菜单与商店配置"
 
 vanish:

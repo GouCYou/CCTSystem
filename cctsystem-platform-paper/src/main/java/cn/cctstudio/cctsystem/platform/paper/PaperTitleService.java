@@ -122,12 +122,7 @@ final class PaperTitleService implements Listener, AutoCloseable {
 
     private volatile Map<String,String> storeRanks=Map.of();
     void setStoreRanks(CommunityMenus menu){
-        Map<String,String> rules=new java.util.HashMap<>();
-        for(String section:menu.keys("sections")){
-            String path="sections."+section+".products.";
-            for(String id:menu.keys(path))rules.put(section+"."+id,menu.requiredRank(path+id+"."));
-        }
-        storeRanks=Map.copyOf(rules);
+        storeRanks = menu.storeSnapshot.titleRequiredRanks();
     }
     boolean command(Player player, String[] arguments) {
         if (arguments.length == 0) {

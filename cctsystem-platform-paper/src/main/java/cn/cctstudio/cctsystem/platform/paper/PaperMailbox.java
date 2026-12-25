@@ -575,7 +575,7 @@ final class PaperMailbox implements Listener {
             return work;
         }).thenCompose(ignored -> {
             if (allOnline.isEmpty()) return CompletableFuture.completedFuture(List.<Mail>of());
-            return query(() -> store().notices(allOnline)).exceptionally(e -> List.of());
+            return query(() -> store().directNotices(allOnline)).exceptionally(e -> List.of());
         }).thenAccept(notices -> {
             if (notices.isEmpty() || !plugin.isEnabled()) return;
             tasks.callMain(() -> {
@@ -583,12 +583,16 @@ final class PaperMailbox implements Listener {
                     Player player = plugin.getServer().getPlayer(mail.playerUuid());
                     if (player == null || !player.isOnline()) continue;
                     String items = String.join("、", mail.draft().rewards().stream().map(Reward::display).toList());
-                    if ("点券商店".equals(mail.sender())) {
+                    if (PlayerMailbox.SENDER_STORE.equals(mail.sender())) {
                         player.sendMessage(Component.empty()
                             .append(colored("商店到账  ", NamedTextColor.GREEN).decorate(TextDecoration.BOLD))
                             .append(colored("你购买的 ", NamedTextColor.WHITE))
                             .append(colored(items, NamedTextColor.GOLD))
                             .append(colored(" 已直接发放到账！", NamedTextColor.GREEN)));
+                    } else if (PlayerMailbox.SENDER_GIFT.equals(mail.sender())) {
+                        player.sendMessage(Component.empty()
+                            .append(colored("收到礼物  ", NamedTextColor.LIGHT_PURPLE).decorate(TextDecoration.BOLD))
+                            .append(colored(mail.draft().body(), NamedTextColor.YELLOW)));
                     } else {
                         player.sendMessage(Component.empty()
                             .append(colored(mail.draft().title() + "  ", NamedTextColor.AQUA).decorate(TextDecoration.BOLD))
@@ -624,7 +628,7 @@ final class PaperMailbox implements Listener {
             case MEMBERSHIP -> runtime.providers().find(MembershipServiceProvider.KEY).orElseThrow()
                 .grantMailReward(job.id(), job.playerUuid())
                 .thenApply(ignored -> Status.DELIVERED);
-            case MYSTERY_BOX, MYSTERY_DUST -> {
+            case MYSTERY_BOX, MYSTERY_DUST, MYSTERY_GIFT, GIFTED_BOX_PACK -> {
                 if (!lobby) yield CompletableFuture.completedFuture(Status.PENDING);
                 yield gadgets.deliver(job.playerUuid(), reward);
             }

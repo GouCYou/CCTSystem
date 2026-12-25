@@ -14,14 +14,42 @@ final class CommunityDb {
     interface Work<T>{T run(Connection c)throws SQLException;}
     static class Refused extends RuntimeException {private static final long serialVersionUID=1L; Refused(String msg){super(msg);}}
     static void check(boolean ok,String message){if(!ok)throw new Refused(message);}
+    static final int DEADLOCK_MAX_RETRIES = 3;
+    static boolean isRetryableLockFailure(Throwable error){
+        for(Throwable cur=error;cur!=null;cur=cur.getCause()){
+            if(cur instanceof SQLException sql){
+                for(SQLException next=sql;next!=null;next=next.getNextException()){
+                    int code=next.getErrorCode();
+                    String state=next.getSQLState();
+                    if(code==1213||code==1205||"40001".equals(state))return true;
+                }
+            }
+        }
+        return false;
+    }
     <T> CompletableFuture<T> tx(Work<T> work){
         return CompletableFuture.supplyAsync(()->{
-            try(var c=runtime.providers().find(DatabaseProvider.KEY).orElseThrow().connection()){
-                c.setAutoCommit(false);
-                try{
-                    T value=work.run(c);c.commit();return value;
-                }catch(SQLException|RuntimeException e){c.rollback();throw e;}
-            }catch(SQLException e){throw new CompletionException(e);}
+            SQLException last=null;
+            for(int attempt=0;attempt<=DEADLOCK_MAX_RETRIES;attempt++){
+                try(var c=runtime.providers().find(DatabaseProvider.KEY).orElseThrow().connection()){
+                    c.setAutoCommit(false);
+                    try{
+                        T value=work.run(c);c.commit();return value;
+                    }catch(SQLException|RuntimeException e){
+                        try{c.rollback();}catch(SQLException suppressed){e.addSuppressed(suppressed);}
+                        throw e;
+                    }
+                }catch(SQLException e){
+                    if(attempt<DEADLOCK_MAX_RETRIES&&isRetryableLockFailure(e)){
+                        last=e;
+                        try{Thread.sleep(25L*(attempt+1)+ThreadLocalRandom.current().nextInt(35));}
+                        catch(InterruptedException ie){Thread.currentThread().interrupt();throw new CompletionException(e);}
+                        continue;
+                    }
+                    throw new CompletionException(e);
+                }
+            }
+            throw new CompletionException(last);
         },runtime.executors().blocking());
     }
     private static void bind(PreparedStatement s,Object[] args)throws SQLException{
@@ -90,7 +118,7 @@ final class CommunityDb {
         }
     }
     static boolean mailed(Purchase p){
-        return Set.of("MYSTERY_BOX","MYSTERY_DUST","SURVIVAL_COINS").contains(p.type);
+        return Set.of("MYSTERY_BOX","MYSTERY_DUST","MYSTERY_GIFT","SURVIVAL_COINS").contains(p.type);
     }
     static PlayerMailbox.Reward reward(Purchase p){
         check(p.value.matches("[1-9][0-9]{0,6}"),"商品数量无效");
@@ -187,7 +215,7 @@ final class CommunityDb {
             update(c,"UPDATE cct_groups SET mode='apply' WHERE id=?",p.id);
             update(c,"UPDATE cct_members SET role='leader' WHERE gid=?",p.id);
         }else if(mailed(p)){
-            boolean lobbyCosmetic=Set.of("MYSTERY_BOX","MYSTERY_DUST").contains(p.type);
+            boolean lobbyCosmetic=Set.of("MYSTERY_BOX","MYSTERY_DUST","MYSTERY_GIFT").contains(p.type);
             String body=lobbyCosmetic
                 ?"购买成功，已自动发放到大厅神秘宝库与装扮账户."
                 :"购买成功，已自动发放至账户.";

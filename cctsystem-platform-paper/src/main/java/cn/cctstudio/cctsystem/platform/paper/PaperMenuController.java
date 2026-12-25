@@ -89,6 +89,17 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
             exchange.handleSubcommand(player, java.util.Arrays.copyOfRange(arguments, 1, arguments.length));
             return true;
         }
+        if (arguments[0].equalsIgnoreCase("gift")) {
+            if (memberships.community == null || memberships.community.giftMenu == null) {
+                player.sendMessage(net.kyori.adventure.text.Component.text(
+                    "当前服务器暂不支持神秘礼物赠送",
+                    net.kyori.adventure.text.format.NamedTextColor.RED
+                ));
+            } else {
+                memberships.community.giftMenu.command(player, java.util.Arrays.copyOfRange(arguments, 1, arguments.length));
+            }
+            return true;
+        }
         if (arguments[0].equalsIgnoreCase("redeem")) {
             if (arguments.length != 2) {
                 player.sendMessage(messages.chat("redeem.usage"));
@@ -151,7 +162,7 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
         if (arguments.length == 1) {
             boolean communityAdmin = sender.hasPermission("cctsystem.community.admin") || sender.hasPermission("cctsystem.admin");
             var base = new java.util.ArrayList<>(List.of(
-                "profile", "store", "friends", "guild", "party", "wallet",
+                "profile", "store", "gift", "friends", "guild", "party", "wallet",
                 "help", "me", "vip", "prefix", "exchange", "redeem", "shout", "mention"
             ));
             if (communityAdmin) base.add("level");
@@ -161,6 +172,17 @@ final class PaperMenuController implements CommandExecutor, TabCompleter {
         String sub = arguments[0].toLowerCase(java.util.Locale.ROOT);
         if (memberships.community != null && java.util.Set.of("profile", "friends", "guild", "party", "wallet", "level").contains(sub)) {
             return memberships.community.tabComplete(sender, arguments);
+        }
+        if (arguments.length == 2 && sub.equals("gift")) {
+            var names = new java.util.LinkedHashSet<String>();
+            if (memberships.community != null && memberships.community.network != null && memberships.community.network.mentions != null) {
+                names.addAll(memberships.community.network.mentions.publicNames().values());
+            }
+            for (Player online : org.bukkit.Bukkit.getOnlinePlayers()) {
+                names.add(online.getName());
+            }
+            if (sender instanceof Player p) names.remove(p.getName());
+            return filterPrefix(new java.util.ArrayList<>(names), current);
         }
         if (arguments.length == 2 && sub.equals("mention")) {
             return chatMention == null ? List.of() : filterPrefix(chatMention.completions(), current);

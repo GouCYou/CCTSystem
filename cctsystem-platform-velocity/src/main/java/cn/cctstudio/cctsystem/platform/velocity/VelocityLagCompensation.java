@@ -77,10 +77,13 @@ final class VelocityLagCompensation {
         if (proxy.getPlayerCount() == 0 || runtime.providers().find(DatabaseProvider.KEY).isEmpty()
             || !polling.compareAndSet(false, true)) return;
         var ids = proxy.getAllPlayers().stream().map(Player::getUniqueId).toList();
-        query(() -> store().notices(ids)).whenComplete((notices, failure) -> {
+        query(() -> store().lagNotices(ids)).whenComplete((notices, failure) -> {
             polling.set(false);
             if (failure != null) return;
             for (var mail : notices) {
+                if (!PlayerMailbox.SENDER_LAG.equals(mail.sender()) || !PlayerMailbox.TITLE_LAG.equals(mail.draft().title())) {
+                    continue;
+                }
                 String message = noticeMessage(mail.draft().rewards());
                 proxy.getPlayer(mail.playerUuid()).ifPresent(player -> player.sendMessage(
                     Component.text(message, NamedTextColor.GREEN)

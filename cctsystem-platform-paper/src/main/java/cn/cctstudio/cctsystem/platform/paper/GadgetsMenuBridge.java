@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -32,9 +33,17 @@ final class GadgetsMenuBridge {
         boolean isPlayerReady(UUID playerUuid);
         Integer getMysteryDust(UUID playerUuid);
         boolean addMysteryDust(UUID playerUuid, int amount);
+        Integer getGiftPacks(UUID playerUuid);
+        boolean addGiftPacks(UUID playerUuid, int amount);
+        default boolean removeGiftPacks(UUID playerUuid, int amount) { return false; }
+        default boolean addGiftSent(UUID playerUuid, int amount) { return false; }
+        default boolean addGiftReceived(UUID playerUuid, int amount) { return false; }
+        default String sendGiftGuiTitle() { return null; }
         List<BoxSnapshot> getMysteryBoxes(UUID playerUuid);
         boolean giveMysteryBoxes(UUID playerUuid, String boxType, Long expiryDate, boolean requirePerm, String details, int amount);
     }
+
+    enum ConsumeResult { OK, NOT_READY, INSUFFICIENT, FAILED }
 
     record BoxSnapshot(String id, String type, Long expiryDate, int lootCount) {}
 
@@ -85,8 +94,40 @@ final class GadgetsMenuBridge {
         return runSerially(playerUuid, () -> switch (reward.type()) {
             case MYSTERY_DUST -> deliverDust(playerUuid, reward.amount());
             case MYSTERY_BOX -> deliverBoxes(playerUuid, reward.amount(), reward.meta());
+            case MYSTERY_GIFT -> deliverGifts(playerUuid, reward.amount());
+            case GIFTED_BOX_PACK -> deliverGiftedPack(playerUuid, reward.amount(), reward.meta());
             default -> CompletableFuture.completedFuture(PlayerMailbox.Status.REVIEW);
         });
+    }
+
+    String sendGiftGuiTitle() {
+        return ops.sendGiftGuiTitle();
+    }
+
+    Integer readGiftPacksSync(UUID playerUuid) {
+        if (!ops.isPluginReady() || !ops.isPlayerReady(playerUuid)) return null;
+        return ops.getGiftPacks(playerUuid);
+    }
+
+    CompletionStage<ConsumeResult> consumeGiftPack(UUID senderUuid) {
+        return runSerially(senderUuid, () -> tasks.callMain(() -> {
+            if (!ops.isPluginReady() || !ops.isPlayerReady(senderUuid)) return ConsumeResult.NOT_READY;
+            Integer before = ops.getGiftPacks(senderUuid);
+            if (before == null) return ConsumeResult.NOT_READY;
+            if (before < 1) return ConsumeResult.INSUFFICIENT;
+            if (!ops.removeGiftPacks(senderUuid, 1)) return ConsumeResult.FAILED;
+            Integer after = ops.getGiftPacks(senderUuid);
+            if (after == null || before - after != 1) return ConsumeResult.FAILED;
+            ops.addGiftSent(senderUuid, 1);
+            return ConsumeResult.OK;
+        }));
+    }
+
+    CompletionStage<Boolean> refundGiftPack(UUID senderUuid) {
+        return runSerially(senderUuid, () -> tasks.callMain(() -> {
+            if (!ops.isPluginReady() || !ops.isPlayerReady(senderUuid)) return false;
+            return ops.addGiftPacks(senderUuid, 1);
+        }));
     }
 
     private CompletionStage<PlayerMailbox.Status> deliverDust(UUID playerUuid, int amount) {
@@ -128,6 +169,119 @@ final class GadgetsMenuBridge {
             });
         });
         return future;
+    }
+
+    private CompletionStage<PlayerMailbox.Status> deliverGifts(UUID playerUuid, int amount) {
+        return tasks.callMain(() -> {
+            if (!ops.isPluginReady() || !ops.isPlayerReady(playerUuid)) return null;
+            Integer before = ops.getGiftPacks(playerUuid);
+            if (before == null) return null;
+            boolean ok = ops.addGiftPacks(playerUuid, amount);
+            return ok ? new GiftCheck(before, amount) : new GiftCheck(-1, amount);
+        }).thenCompose(check -> {
+            if (check == null) return CompletableFuture.completedFuture(PlayerMailbox.Status.PENDING);
+            if (check.before() < 0) return CompletableFuture.completedFuture(PlayerMailbox.Status.REVIEW);
+            return verifyGifts(playerUuid, check.before(), check.amount(), 1);
+        });
+    }
+
+    private record GiftCheck(int before, int amount) {}
+
+    private CompletionStage<PlayerMailbox.Status> verifyGifts(UUID playerUuid, int before, int amount, int attempt) {
+        CompletableFuture<PlayerMailbox.Status> future = new CompletableFuture<>();
+        scheduleCheck(() -> {
+            if (!ops.isPluginReady() || !ops.isPlayerReady(playerUuid)) {
+                future.complete(PlayerMailbox.Status.REVIEW);
+                return;
+            }
+            Integer current = ops.getGiftPacks(playerUuid);
+            if (current != null && current - before == amount) {
+                future.complete(PlayerMailbox.Status.DELIVERED);
+                return;
+            }
+            if (attempt >= verifyMaxAttempts) {
+                future.complete(PlayerMailbox.Status.REVIEW);
+                return;
+            }
+            verifyGifts(playerUuid, before, amount, attempt + 1).whenComplete((st, err) -> {
+                if (err != null) future.complete(PlayerMailbox.Status.REVIEW);
+                else future.complete(st);
+            });
+        });
+        return future;
+    }
+
+    private CompletionStage<PlayerMailbox.Status> deliverGiftedPack(UUID playerUuid, int packs, String senderName) {
+        int totalBoxes = packs * 5;
+        String safeSender = (senderName == null || senderName.isBlank()) ? "好友" : senderName.strip();
+        String details = "来自 " + safeSender + " 的礼物";
+        return tasks.callMain(() -> {
+            if (!ops.isPluginReady() || !ops.isPlayerReady(playerUuid)) return null;
+            List<BoxSnapshot> before = ops.getMysteryBoxes(playerUuid);
+            if (before == null) return null;
+            boolean ok = true;
+            for (int i = 0; i < totalBoxes; i++) {
+                int star = ThreadLocalRandom.current().nextInt(1, 6);
+                String boxType = "GIFTED_MYSTERY_BOX_" + star;
+                if (!ops.giveMysteryBoxes(playerUuid, boxType, null, false, details, 1)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) ops.addGiftReceived(playerUuid, packs);
+            return ok ? new GiftedPackCheck(before, totalBoxes) : new GiftedPackCheck(null, totalBoxes);
+        }).thenCompose(check -> {
+            if (check == null) return CompletableFuture.completedFuture(PlayerMailbox.Status.PENDING);
+            if (check.before() == null) return CompletableFuture.completedFuture(PlayerMailbox.Status.REVIEW);
+            return verifyGiftedPack(playerUuid, check.before(), check.expectedBoxes(), 1);
+        });
+    }
+
+    private record GiftedPackCheck(List<BoxSnapshot> before, int expectedBoxes) {}
+
+    private CompletionStage<PlayerMailbox.Status> verifyGiftedPack(
+        UUID playerUuid, List<BoxSnapshot> before, int expectedBoxes, int attempt
+    ) {
+        CompletableFuture<PlayerMailbox.Status> future = new CompletableFuture<>();
+        scheduleCheck(() -> {
+            if (!ops.isPluginReady() || !ops.isPlayerReady(playerUuid)) {
+                future.complete(PlayerMailbox.Status.REVIEW);
+                return;
+            }
+            List<BoxSnapshot> after = ops.getMysteryBoxes(playerUuid);
+            if (after != null && matchesNewGiftedBoxes(before, after, expectedBoxes)) {
+                future.complete(PlayerMailbox.Status.DELIVERED);
+                return;
+            }
+            if (attempt >= verifyMaxAttempts) {
+                future.complete(PlayerMailbox.Status.REVIEW);
+                return;
+            }
+            verifyGiftedPack(playerUuid, before, expectedBoxes, attempt + 1).whenComplete((st, err) -> {
+                if (err != null) future.complete(PlayerMailbox.Status.REVIEW);
+                else future.complete(st);
+            });
+        });
+        return future;
+    }
+
+    static boolean matchesNewGiftedBoxes(List<BoxSnapshot> before, List<BoxSnapshot> after, int expectedAmount) {
+        if (after.size() < before.size() + expectedAmount) return false;
+        Map<String, Integer> beforeCounts = new HashMap<>();
+        for (BoxSnapshot b : before) beforeCounts.merge(b.id(), 1, Integer::sum);
+
+        List<BoxSnapshot> added = new ArrayList<>();
+        for (BoxSnapshot a : after) {
+            int left = beforeCounts.getOrDefault(a.id(), 0);
+            if (left > 0) beforeCounts.put(a.id(), left - 1);
+            else added.add(a);
+        }
+        if (added.size() != expectedAmount) return false;
+        for (BoxSnapshot box : added) {
+            if (box.type() == null || !box.type().toUpperCase(Locale.ROOT).startsWith("GIFTED_MYSTERY_BOX_")) return false;
+            if (box.lootCount() <= 0) return false;
+        }
+        return true;
     }
 
     private CompletionStage<PlayerMailbox.Status> deliverBoxes(UUID playerUuid, int amount, String meta) {
@@ -270,6 +424,86 @@ final class GadgetsMenuBridge {
             } catch (Throwable ex) {
                 plugin.getLogger().log(Level.WARNING, "Unable to add GadgetsMenu mystery dust", ex);
                 return false;
+            }
+        }
+
+        @Override
+        public Integer getGiftPacks(UUID uid) {
+            try {
+                Object pm = playerManager(uid);
+                if (pm == null) return null;
+                Object val = pm.getClass().getMethod("getGiftPacks").invoke(pm);
+                return val instanceof Number n ? n.intValue() : null;
+            } catch (Throwable ex) {
+                plugin.getLogger().log(Level.WARNING, "Unable to read GadgetsMenu gift packs", ex);
+                return null;
+            }
+        }
+
+        @Override
+        public boolean addGiftPacks(UUID uid, int amount) {
+            try {
+                Object pm = playerManager(uid);
+                if (pm == null) return false;
+                pm.getClass().getMethod("addGiftPacks", int.class).invoke(pm, amount);
+                return true;
+            } catch (Throwable ex) {
+                plugin.getLogger().log(Level.WARNING, "Unable to add GadgetsMenu gift packs", ex);
+                return false;
+            }
+        }
+
+        @Override
+        public boolean removeGiftPacks(UUID uid, int amount) {
+            try {
+                Object pm = playerManager(uid);
+                if (pm == null) return false;
+                pm.getClass().getMethod("removeGiftPacks", int.class).invoke(pm, amount);
+                return true;
+            } catch (Throwable ex) {
+                plugin.getLogger().log(Level.WARNING, "Unable to remove GadgetsMenu gift packs", ex);
+                return false;
+            }
+        }
+
+        @Override
+        public boolean addGiftSent(UUID uid, int amount) {
+            try {
+                Object pm = playerManager(uid);
+                if (pm == null) return false;
+                pm.getClass().getMethod("addGiftSent", int.class).invoke(pm, amount);
+                return true;
+            } catch (Throwable ex) {
+                plugin.getLogger().log(Level.WARNING, "Unable to increment GadgetsMenu gift sent count", ex);
+                return false;
+            }
+        }
+
+        @Override
+        public boolean addGiftReceived(UUID uid, int amount) {
+            try {
+                Object pm = playerManager(uid);
+                if (pm == null) return false;
+                pm.getClass().getMethod("addGiftReceived", int.class).invoke(pm, amount);
+                return true;
+            } catch (Throwable ex) {
+                plugin.getLogger().log(Level.WARNING, "Unable to increment GadgetsMenu gift received count", ex);
+                return false;
+            }
+        }
+
+        @Override
+        public String sendGiftGuiTitle() {
+            try {
+                Plugin gm = gm();
+                if (gm == null) return null;
+                Class<?> mainCls = gm.getClass().getClassLoader().loadClass("com.yapzhenyie.GadgetsMenu.GadgetsMenu");
+                Object data = mainCls.getMethod("getGadgetsMenuData").invoke(null);
+                if (data == null) return null;
+                Object title = data.getClass().getMethod("getSendGiftGUIName").invoke(data);
+                return title == null ? null : title.toString();
+            } catch (Throwable ignored) {
+                return null;
             }
         }
 

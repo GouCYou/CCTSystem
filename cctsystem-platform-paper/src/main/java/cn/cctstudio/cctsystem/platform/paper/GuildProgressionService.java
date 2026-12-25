@@ -391,6 +391,11 @@ final class GuildProgressionService {
                 SELECT active_members FROM cct_guild_period
                 WHERE gid=? AND period_start=? AND period_type='WEEK' AND slot=1
                 """, gid, Date.valueOf(week)));
+            String dayCount = one(c, """
+                SELECT COUNT(*) FROM cct_guild_period
+                WHERE gid=? AND period_start=? AND period_type='DAY' AND slot IN (1, 2)
+                """, gid, Date.valueOf(day));
+            if ("2".equals(dayCount)) return;
         } else {
             active = computeFrozenActiveMembers(c, gid, week);
             n = ProgressionFormula.guildTargetN(active);
@@ -590,14 +595,22 @@ final class GuildProgressionService {
 
     private static boolean acquirePeriodLock(Connection c, String uid, String periodType, LocalDate start, String gid)
         throws SQLException {
-        update(c, """
-            INSERT IGNORE INTO cct_guild_membership_lock(uid, period_type, period_start, gid)
-            VALUES(?, ?, ?, ?)
-            """, uid, periodType, Date.valueOf(start), gid);
+        Date periodDate = Date.valueOf(start);
         String ownerGid = one(c, """
             SELECT gid FROM cct_guild_membership_lock
             WHERE uid=? AND period_type=? AND period_start=?
-            """, uid, periodType, Date.valueOf(start));
+            """, uid, periodType, periodDate);
+        if (ownerGid != null) {
+            return gid.equals(ownerGid);
+        }
+        update(c, """
+            INSERT IGNORE INTO cct_guild_membership_lock(uid, period_type, period_start, gid)
+            VALUES(?, ?, ?, ?)
+            """, uid, periodType, periodDate, gid);
+        ownerGid = one(c, """
+            SELECT gid FROM cct_guild_membership_lock
+            WHERE uid=? AND period_type=? AND period_start=?
+            """, uid, periodType, periodDate);
         return gid.equals(ownerGid);
     }
 
@@ -634,6 +647,13 @@ final class GuildProgressionService {
     private static boolean recordContribution(
         Connection c, String taskId, String gid, String uid, String sourceEvent, int amount, boolean coop, LocalDate day
     ) throws SQLException {
+        if (one(c, """
+            SELECT 1 FROM cct_guild_contribution
+            WHERE task_id=? AND uid=? AND source_event=?
+            LIMIT 1
+            """, taskId, uid, sourceEvent) != null) {
+            return false;
+        }
         return update(c, """
             INSERT IGNORE INTO cct_guild_contribution(task_id, gid, uid, source_event, amount, coop, occurred_day)
             VALUES(?, ?, ?, ?, ?, ?, ?)
