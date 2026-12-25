@@ -23,5 +23,14 @@ class CommunityNetworkFormattingTest {
         assertEquals("[MVP+] XiaoLin", CommunityNetwork.formatTitledName("[MVP+]", "XiaoLin"));
         assertEquals("www_YZY", CommunityNetwork.formatTitledName("", "www_YZY"));
         assertEquals("www_YZY", CommunityNetwork.formatTitledName(null, "www_YZY"));
+
+        assertEquals(20.0, CommunityNetwork.clampTps(20.05));
+        assertEquals(19.8, CommunityNetwork.clampTps(19.8));
+        assertEquals(0.0, CommunityNetwork.clampTps(-1.0));
+        assertEquals(0.0, CommunityNetwork.clampTps(Double.NaN));
+        assertEquals(0.0, CommunityNetwork.clampMspt(-5.0));
+        assertEquals(18.6, CommunityNetwork.clampMspt(18.6));
+        assertEquals("20.0", CommunityNetwork.formatDecimal(20.0));
+        assertEquals("4.2", CommunityNetwork.formatDecimal(4.24));
     }
 }

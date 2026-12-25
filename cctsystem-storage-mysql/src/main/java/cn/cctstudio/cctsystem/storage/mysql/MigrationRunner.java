@@ -51,7 +51,9 @@ final class MigrationRunner {
         new Migration(30, "mail_deleted_at", "/db/migration/V30__mail_deleted_at.sql"),
         new Migration(31, "presence_weight", "/db/migration/V31__presence_weight.sql"),
         new Migration(32, "survival_flight_quota", "/db/migration/V32__survival_flight_quota.sql"),
-        new Migration(33, "parkour_exchange_ledger", "/db/migration/V33__parkour_exchange_ledger.sql")
+        new Migration(33, "parkour_exchange_ledger", "/db/migration/V33__parkour_exchange_ledger.sql"),
+        new Migration(34, "player_last_locations", "/db/migration/V34__player_last_locations.sql"),
+        new Migration(35, "node_metrics", "/db/migration/V35__node_metrics.sql")
     );
 
     private final DataSource dataSource;

@@ -19,6 +19,7 @@ final class CommunityNetwork implements Listener {
     final PaperNetworkMentions mentions;
     final String node;
     boolean busy;
+    boolean metricsBusy;
     record Task(int goal,int coins,int xp){Task(int goal,int coins){this(goal,coins,0);}}
     final Map<String,Task> tasks=new LinkedHashMap<>();
     final int reward,days;
@@ -182,7 +183,69 @@ final class CommunityNetwork implements Listener {
         if(!cleaned.contains("["))cleaned="["+cleaned+"]";
         return cleaned.length()>48?cleaned.substring(0,48):cleaned;
     }
-    static final List<String> NODE_ORDER=List.of("lobby","survival","creative","parkour","duels");
+    static final List<String> NODE_ORDER=List.of("lobby","survival","creative","parkour","duel","duels");
+    static final List<String> STATUS_NODE_ORDER=List.of("lobby","survival","creative","parkour","duel","duels","login");
+    record NodeMetrics(double tps1m,double tps5m,double tps15m,double mspt,int usedMb,int allocMb,int maxMb){}
+    static double clampTps(double v){
+        return Double.isFinite(v)?Math.max(0.0,Math.min(20.0,v)):0.0;
+    }
+    static double clampMspt(double v){
+        return Double.isFinite(v)?Math.max(0.0,Math.min(9999.9,v)):0.0;
+    }
+    static String formatDecimal(double v){
+        return String.format(Locale.ROOT,"%.1f",Double.isFinite(v)?v:0.0);
+    }
+    static NodeMetrics sampleMetrics(){
+        double[] tps=Bukkit.getTPS();
+        double t1=tps!=null&&tps.length>0?clampTps(tps[0]):0.0;
+        double t5=tps!=null&&tps.length>1?clampTps(tps[1]):t1;
+        double t15=tps!=null&&tps.length>2?clampTps(tps[2]):t5;
+        double mspt=clampMspt(Bukkit.getAverageTickTime());
+        Runtime rt=Runtime.getRuntime();
+        long total=rt.totalMemory();
+        long free=rt.freeMemory();
+        long max=rt.maxMemory();
+        long used=Math.max(0L,total-free);
+        int usedMb=(int)Math.min(Integer.MAX_VALUE,Math.round(used/1048576.0));
+        int allocMb=(int)Math.min(Integer.MAX_VALUE,Math.round(total/1048576.0));
+        int maxMb=(int)Math.min(Integer.MAX_VALUE,Math.round((max==Long.MAX_VALUE||max<=0?total:max)/1048576.0));
+        return new NodeMetrics(t1,t5,t15,mspt,usedMb,allocMb,maxMb);
+    }
+    static void recordNodeMetrics(Connection c,String node,NodeMetrics m)throws SQLException{
+        update(c,"""
+            REPLACE INTO cct_node_metrics(node,tps_1m,tps_5m,tps_15m,mspt,mem_used_mb,mem_alloc_mb,mem_max_mb,updated)
+            VALUES(?,?,?,?,?,?,?,?,UTC_TIMESTAMP(3))
+            """,node,m.tps1m(),m.tps5m(),m.tps15m(),m.mspt(),m.usedMb(),m.allocMb(),m.maxMb());
+    }
+    static String statusSummary(Connection c)throws SQLException{
+        var entries=rows(c,"""
+            SELECT node,tps_1m,tps_5m,tps_15m,mspt,mem_used_mb,mem_max_mb
+            FROM cct_node_metrics
+            WHERE updated>UTC_TIMESTAMP(3)-INTERVAL 35 SECOND
+            ORDER BY node
+            """);
+        if(entries.isEmpty())return "暂无记录.";
+        Map<String,String[]> byNode=new LinkedHashMap<>();
+        for(String known:STATUS_NODE_ORDER)byNode.put(known,null);
+        for(var row:entries){
+            String nodeName=row[0];
+            String[] formatted=new String[]{
+                nodeName,
+                formatDecimal(clampTps(Double.parseDouble(row[1]))),
+                formatDecimal(clampTps(Double.parseDouble(row[2]))),
+                formatDecimal(clampTps(Double.parseDouble(row[3]))),
+                formatDecimal(clampMspt(Double.parseDouble(row[4]))),
+                row[5],
+                row[6]
+            };
+            byNode.put(nodeName,formatted);
+        }
+        List<String[]> result=new ArrayList<>();
+        for(var value:byNode.values()){
+            if(value!=null)result.add(value);
+        }
+        return lines(result);
+    }
     static String rankDisplay(String rank){
         String key=RankGate.normalize(rank);
         return switch(key){
@@ -306,7 +369,25 @@ final class CommunityNetwork implements Listener {
         }
         return lines(result);
     }
+    void pollMetrics(){
+        if(metricsBusy)return;
+        long now=System.nanoTime();
+        if(now-lastMetricsPulse<TimeUnit.SECONDS.toNanos(10))return;
+        metricsBusy=true;
+        lastMetricsPulse=now;
+        NodeMetrics sample=sampleMetrics();
+        menus.db.tx(c->{
+            recordNodeMetrics(c,node,sample);
+            return null;
+        }).whenComplete((ignored,error)->{
+            if(menus.plugin.isEnabled())Bukkit.getScheduler().runTask(menus.plugin,()->{
+                metricsBusy=false;
+                if(error!=null)menus.plugin.getLogger().warning("Node metrics sync unavailable: "+error.getClass().getSimpleName());
+            });
+        });
+    }
     void poll(){
+        pollMetrics();
         if(busy||node.equals("login"))return;
         Map<String,Presence> users=new HashMap<>();
         for(var p:Bukkit.getOnlinePlayers()){
@@ -348,6 +429,7 @@ final class CommunityNetwork implements Listener {
         });
     }
     long lastPulse=Long.MIN_VALUE/2;
+    long lastMetricsPulse=Long.MIN_VALUE/2;
     @EventHandler public void quit(PlayerQuitEvent e){
         UUID uid=e.getPlayer().getUniqueId();next.remove(uid);channels.remove(uid);
         menus.db.tx(c->update(c,"DELETE FROM cct_presence WHERE uid=? AND node=?",uid,node));
@@ -421,6 +503,7 @@ final class CommunityNetwork implements Listener {
     CompletionStage<String> query(UUID id,String command,String arg){
         return menus.db.tx(c->{
             if(command.equals("在线"))return onlineSummary(c);
+            if(command.equals("状态"))return statusSummary(c);
             if(command.equals("会员价格"))return lines(rows(c,"SELECT display_name,CONCAT(price_points,' 点券'),CONCAT(duration_days,' 天') FROM cct_membership_tiers WHERE enabled=1 ORDER BY priority"));
             if(command.equals("公会排名"))return lines(rows(c,"SELECT name,CONCAT('等级 ',lvl,'  经验 ',guild_xp)"+GUILD_ORDER));
             if(command.equals("每日特惠"))return lines(rows(c,"SELECT name,CONCAT('减免 ',percent_off_bps/100,'%') FROM cct_promotions WHERE discount_code IS NULL AND status='ACTIVE' AND starts_at<=UTC_TIMESTAMP() AND ends_at>UTC_TIMESTAMP() ORDER BY priority DESC LIMIT 10"));

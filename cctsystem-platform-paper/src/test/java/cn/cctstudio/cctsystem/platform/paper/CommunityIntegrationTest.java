@@ -282,6 +282,18 @@ class CommunityIntegrationTest {
         update(c,"INSERT INTO cct_groups(id,kind,name,lvl,guild_xp,tag,coins) VALUES(?,'guild','孤星',1,0,'',0)",soloGid);
         update(c,"INSERT INTO cct_members(uid,kind,gid,role) VALUES(?,'guild',?,'leader')",solo,soloGid);
         assertEquals("孤星 · - · "+solo.substring(0,8)+" · 1 · 0 · 0 · 1 · -",CommunityNetwork.guildSummary(c,solo));
+
+        update(c,"DELETE FROM cct_node_metrics");
+        assertEquals("暂无记录.",CommunityNetwork.statusSummary(c));
+        CommunityNetwork.recordNodeMetrics(c,"login",new CommunityNetwork.NodeMetrics(20.0,20.0,20.0,1.9,620,1024,2048));
+        CommunityNetwork.recordNodeMetrics(c,"survival",new CommunityNetwork.NodeMetrics(19.84,19.91,20.02,18.64,5120,6144,8192));
+        CommunityNetwork.recordNodeMetrics(c,"lobby",new CommunityNetwork.NodeMetrics(20.0,20.0,20.0,4.2,1280,2048,4096));
+        update(c,"REPLACE INTO cct_node_metrics(node,tps_1m,tps_5m,tps_15m,mspt,mem_used_mb,mem_alloc_mb,mem_max_mb,updated) VALUES('creative',20.0,20.0,20.0,5.0,1024,2048,4096,UTC_TIMESTAMP(3)-INTERVAL 60 SECOND)");
+        assertEquals(
+            "lobby · 20.0 · 20.0 · 20.0 · 4.2 · 1280 · 4096\n"
+            +"survival · 19.8 · 19.9 · 20.0 · 18.6 · 5120 · 8192\n"
+            +"login · 20.0 · 20.0 · 20.0 · 1.9 · 620 · 2048",
+            CommunityNetwork.statusSummary(c));
     }
 
     @Test void batchAndExpiry()throws Exception{
